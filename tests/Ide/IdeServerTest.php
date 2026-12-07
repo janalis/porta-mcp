@@ -99,7 +99,12 @@ final class IdeServerTest extends TestCase
         $this->assertIsResource($this->cli);
         $writer = new NonBlockingWriter($this->cli, static fn (string $reason): null => null, 64 * 1_048_576);
         $request = self::clientFrame('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"word":"'.\str_repeat('x', times: 1_048_576).'"}}}');
-        for ($i = 0; $i < 12; ++$i) {
+        // Thirty-two: past the 8 MiB the server queues AND what the kernel
+        // takes for a client that reads nothing — its receive buffer and the
+        // server's send buffer, each auto-tuned up to 4 MiB on macOS (6 MiB to
+        // receive on Linux). With twelve, the buffers had grown to hold the
+        // rest in 1 of 10 runs, and nothing overflowed.
+        for ($i = 0; $i < 32; ++$i) {
             $writer->write($request);
         }
 
