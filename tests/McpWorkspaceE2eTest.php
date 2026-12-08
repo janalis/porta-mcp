@@ -18,6 +18,7 @@ use Porta\Tests\Support\PreservesPath;
 use Porta\Tests\Support\RunsIde;
 use Porta\Tests\Support\Services;
 use Porta\Tests\Support\TempProject;
+use Porta\Tests\Support\TinyBacktrackLimit;
 use Porta\Tests\Support\UntrustsProjects;
 use Porta\Tests\Support\UsesBundledPlugins;
 use Symfony\Component\Clock\NativeClock;
@@ -177,6 +178,7 @@ final class McpWorkspaceE2eTest extends TestCase
                     'case-insensitive by default, like the Find in Files box',
                 );
                 $this->assertFalse($found['truncated']);
+                $this->assertSame([], $found['warnings'], 'grep read every file');
                 $project->write('lib/Many.txt', \str_repeat("hay\n", times: 600));
                 $many = $this->json('search', ['query' => 'hay']);
                 $this->assertSame([ProjectSearch::MAX_RESULTS, true], [\count($many['matches']), $many['truncated']], 'a full page says there may be more');
@@ -188,6 +190,16 @@ final class McpWorkspaceE2eTest extends TestCase
                 $this->assertCount(3, $this->json('search', ['query' => 'needle', 'paths' => ['.']])['matches'], 'the root itself is a scope');
                 $this->assertSame(['// needle one'], \array_column($this->json('search', ['query' => 'needle\s+one', 'regex' => true])['matches'], 'text'));
                 $this->assertSame([], $this->json('search', ['query' => 'need', 'wholeWord' => true])['matches']);
+                // Across lines, the built-in engine reads each file whole: it passes over one past 1 MiB, and says so,
+                // as it says a regex it could not finish.
+                $project->write('lib/Big.txt', "needle\none\n".\str_repeat('x', times: 1_100_000));
+                $project->write('lib/Slow.txt', \str_repeat('a', times: 40)."\n");
+                $this->assertSame(['1 file over 1 MiB was not searched.'], $this->json('search', ['query' => "needle\none"])['warnings']);
+                $project->write('lib/Big2.txt', \str_repeat('x', times: 1_100_000));
+                $this->assertSame(
+                    ['The regular expression was too costly to finish on some lines: matches there may be missing.', '2 files over 1 MiB were not searched.'],
+                    TinyBacktrackLimit::run(fn (): array => $this->json('search', ['query' => "(a+)+!\n", 'regex' => true])['warnings']),
+                );
 
                 $this->refused('search', ['query' => ' '], says: 'query is required');
                 $this->refused('search', ['query' => 'x', 'regex' => 'yes'], says: 'regex is true or false');

@@ -67,7 +67,7 @@ final readonly class SearchTools
     /**
      * @param array<string, mixed> $arguments
      *
-     * @return array{matches: list<array{path: string, line: int, text: string}>, truncated: bool, note: string}
+     * @return array{matches: list<array{path: string, line: int, text: string}>, truncated: bool, warnings: list<string>, note: string}
      */
     private function search(array $arguments): array
     {
@@ -103,7 +103,26 @@ final readonly class SearchTools
         return [
             'matches' => $matches,
             'truncated' => \count($matches) >= ProjectSearch::MAX_RESULTS,
+            'warnings' => self::warnings($engine),
             'note' => 'Files on disk: a file with unsaved edits in the editor may differ — read_buffer shows it as it is.',
         ];
+    }
+
+    /**
+     * What Find in Files tells the user, told the agent: where the matches
+     * may not be all there are. An agent concludes "unused" from a match
+     * left out as readily as a user does.
+     *
+     * @return list<string>
+     */
+    private static function warnings(ProjectSearch $engine): array
+    {
+        $large = $engine->largeFilesPassed();
+        $warnings = $engine->gaveUp() ? ['The regular expression was too costly to finish on some lines: matches there may be missing.'] : [];
+        if ($large > 0) {
+            $warnings[] = 1 === $large ? '1 file over 1 MiB was not searched.' : $large.' files over 1 MiB were not searched.';
+        }
+
+        return $warnings;
     }
 }
