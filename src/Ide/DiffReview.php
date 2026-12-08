@@ -73,13 +73,15 @@ final class DiffReview
         // file differs on every line and its mark goes in as a character.
         $proposed = DiskText::asHeld($sent);
         $tab = self::string($arguments, key: 'tab_name') ?? $path;
+        $buffers = $this->api->openBuffers();
+        // A remote project's file may be a placeholder here, its content on
+        // the server: fetched first, or the change is set against nothing —
+        // and BEFORE this call claims its tab: the fetch is waited for, and a
+        // second call for the tab meanwhile must find the claim, not race it.
+        $created = !$buffers->here($path);
         if (\array_key_exists($tab, $this->pending)) {
             $this->decide($tab, Verdict::PutBack); // replaced by this one
         }
-        $buffers = $this->api->openBuffers();
-        // A remote project's file may be a placeholder here, its content on
-        // the server: fetched first, or the change is set against nothing.
-        $created = !$buffers->here($path);
         if ($created && \is_file($path)) {
             throw new \RuntimeException(\sprintf('%s could not be fetched from the server', $path));
         }

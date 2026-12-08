@@ -30,29 +30,72 @@ final class IdeToolsRemoteTest extends TestCase
 {
     use PumpsLoop;
 
+    /** Held for the test's length: dropped, a TempProject deletes its tree. */
+    private TempProject $server;
+
     public function testAPlaceholderIsFetchedBeforeItIsOpenedOrDiffedAgainst(): void
     {
-        $server = new TempProject(['src/A.php' => "<?php\n", 'src/B.php' => "<?php\n"]);
-        $cache = new TempProject();
-        $transport = new FakeRemoteTransport($server->dir);
-        $remote = $transport->filesystem($cache->dir);
-        $remote->found(['src/A.php', 'src/B.php']);
-        $manager = new PluginManager(new EventDispatcher(), new PluginSettings($cache->dir, []));
-        $manager->wireRuntime(TestPluginRuntime::create(new CodeEditorWidget(), new StatusBarWidget(), remote: $remote));
-        $api = $manager->api('mcp', $cache->dir, new PluginSettings($cache->dir, []));
-        $presence = new Presence($api, static fn (): bool => false, static fn (): bool => false, static fn (): float => 10.0);
-        $diffs = new DiffReview($api, $presence, static fn (): bool => false);
-        $tools = \array_column(new IdeTools($api, new SelectionFeed($api), $cache->dir, $diffs, $presence)->rows(), 'handler', 'id');
+        [$cache, $transport, $diffs, $tools] = $this->rig();
         $transport->fail['src/B.php'] = 'permission denied';
+        $transport->fail['src/C.php'] = 'permission denied';
 
         $this->assertSame(
-            ['opened', $cache->path('src/B.php').' could not be fetched from the server'],
+            ['opened', $cache->path('src/B.php').' could not be fetched from the server', 'Could not fetch '.\realpath($cache->path('src/C.php')).' from the server'],
             [
                 $this->outcome(static fn (): mixed => $tools['openFile'](['filePath' => $cache->path('src/A.php')], new ToolCaller('t', 'test'))),
                 $this->outcome(static fn (): mixed => $diffs->open(['new_file_path' => $cache->path('src/B.php'), 'new_file_contents' => "<?php // new\n"], new ToolCaller('t', 'test'))),
+                $this->outcome(static fn (): mixed => $tools['openFile'](['filePath' => $cache->path('src/C.php')], new ToolCaller('t', 'test'))),
             ],
         );
         $this->assertSame("<?php\n", \file_get_contents($cache->path('src/A.php')), 'fetched before it was opened');
+    }
+
+    /**
+     * The fetch is waited for BEFORE a call claims its tab: a second proposal
+     * for the tab meanwhile puts the first back, never leaves it unanswered.
+     */
+    public function testASecondDiffForATabWhileItsFileIsFetchedPutsTheFirstBack(): void
+    {
+        [$cache, $transport, $diffs] = $this->rig();
+        $transport->hold = true;
+        $answers = [];
+        foreach (['first', 'second'] as $which) {
+            EventLoop::queue(static function () use ($diffs, $cache, $which, &$answers): void {
+                $answers[$which] = $diffs->open(['new_file_path' => $cache->path('src/A.php'), 'new_file_contents' => "<?php // {$which}\n", 'tab_name' => 'A'], new ToolCaller($which, $which));
+            });
+        }
+        $this->await(static fn (): bool => [] !== $transport->held, what: 'the fetch to be asked');
+
+        $transport->release();
+        $this->await(static function () use (&$answers): bool {
+            return \array_key_exists('first', $answers);
+        }, what: 'the first proposal to be answered');
+
+        $this->assertSame(1, $diffs->rejectAll(), 'the second waits for its verdict');
+    }
+
+    /**
+     * A remote project with three files the server's grep found, each a placeholder here.
+     *
+     * @return array{TempProject, FakeRemoteTransport, DiffReview, array<string, \Closure>}
+     */
+    private function rig(): array
+    {
+        $server = new TempProject(['src/A.php' => "<?php\n", 'src/B.php' => "<?php\n", 'src/C.php' => "<?php\n"]);
+        $cache = new TempProject();
+        $transport = new FakeRemoteTransport($server->dir);
+        $remote = $transport->filesystem($cache->dir);
+        $remote->found(['src/A.php', 'src/B.php', 'src/C.php'], asked: 0);
+        $manager = new PluginManager(new EventDispatcher(), new PluginSettings($cache->dir, []));
+        $manager->wireRuntime(TestPluginRuntime::create(new CodeEditorWidget(), new StatusBarWidget(), remote: $remote));
+        $api = $manager->api('mcp', $cache->dir, new PluginSettings($cache->dir, []));
+        $api->registerListTool(DiffReview::LIST, title: 'Proposed');
+        $manager->commit($api);
+        $presence = new Presence($api, static fn (): bool => false, static fn (): bool => false, static fn (): float => 10.0);
+        $diffs = new DiffReview($api, $presence, static fn (): bool => false);
+        $this->server = $server;
+
+        return [$cache, $transport, $diffs, \array_column(new IdeTools($api, new SelectionFeed($api), $cache->dir, $diffs, $presence)->rows(), 'handler', 'id')];
     }
 
     /** What $call did, run in a fiber of its own as a tool's handler is. */
@@ -63,7 +106,7 @@ final class IdeToolsRemoteTest extends TestCase
             try {
                 $call();
                 $outcome = 'opened';
-            } catch (\RuntimeException $e) {
+            } catch (\RuntimeException|\InvalidArgumentException $e) {
                 $outcome = $e->getMessage();
             }
         });
