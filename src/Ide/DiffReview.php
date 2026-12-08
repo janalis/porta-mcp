@@ -76,8 +76,13 @@ final class DiffReview
         if (\array_key_exists($tab, $this->pending)) {
             $this->decide($tab, Verdict::PutBack); // replaced by this one
         }
-        $created = !\is_file($path);
         $buffers = $this->api->openBuffers();
+        // A remote project's file may be a placeholder here, its content on
+        // the server: fetched first, or the change is set against nothing.
+        $created = !$buffers->here($path);
+        if ($created && \is_file($path)) {
+            throw new \RuntimeException(\sprintf('%s could not be fetched from the server', $path));
+        }
         if ($created) {
             $why = $buffers->create($path);
             if (null !== $why) {

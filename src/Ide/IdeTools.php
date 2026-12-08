@@ -148,7 +148,8 @@ final readonly class IdeTools
     private function openFile(array $arguments, ToolCaller $caller): string
     {
         $path = self::path($arguments['filePath'] ?? null);
-        if (!\is_file($path)) {
+        // A remote project's file a search found may be a placeholder here: fetched first.
+        if (!$this->api->openBuffers()->here($path)) {
             throw new \InvalidArgumentException(\sprintf('File not found: %s', $path));
         }
         $this->api->openFile($path);
