@@ -32,7 +32,7 @@ final class SearchToolsTest extends TestCase
 
     public function testARemoteProjectIsSearchedOnItsServerAndSaysWhenItWasNot(): void
     {
-        $server = new TempProject(['src/A.php' => "<?php\n// needle\n", 'lib/B.php' => "<?php\n"]);
+        $server = new TempProject(['src/A.php' => "<?php\n// needle\n"]);
         $cache = new TempProject(); // nothing opened here
         $transport = new FakeRemoteTransport($server->dir);
         $manager = new PluginManager(new EventDispatcher(), new PluginSettings($cache->dir, []));
@@ -50,7 +50,7 @@ final class SearchToolsTest extends TestCase
         $hit = $root.'/src/A.php';
         $this->assertSame([$hit], \array_column($found['matches'], 'path'), 'found on the server');
         $this->assertSame([], $found['warnings']);
-        $this->assertFileDoesNotExist($hit, 'in a folder never listed here');
+        $this->assertSame('', \file_get_contents($hit), 'in a folder never listed here: a placeholder now');
 
         $this->assertSame(
             ['matches' => [], 'warnings' => ['Only the files opened here were searched: the server could not take this query, or could not be reached.']],
@@ -66,19 +66,18 @@ final class SearchToolsTest extends TestCase
 
         $transport->dropsGrep = false;
 
-        // A hit is the agent's to open and edit: fetched first, as a placeholder is.
+        // A hit is the agent's to edit and open: fetched first, as any placeholder is.
+        $this->assertSame('is a file', $this->refusal(static fn (): string => $opener->open($hit)), "this runtime's opener opens no tab, so an edit goes no further");
+        $this->assertSame("<?php\n// needle\n", \file_get_contents($hit), 'but its file was fetched');
         $this->assertSame('Opened '.$hit, $this->answer(static fn (): mixed => $tools['open_file'](['path' => $hit], new ToolCaller('t', 'test'))));
-        $this->assertSame("<?php\n// needle\n", \file_get_contents($hit));
         $this->assertSame(
-            ['is a file', 'is not a file', 'is not a file'],
+            ['is not a file', 'is not a file'],
             [
-                $this->refusal(static fn (): string => $opener->open($cache->path('lib/B.php'))),
                 $this->refusal(static fn (): mixed => $tools['open_file'](['path' => $cache->path('nowhere.php')], new ToolCaller('t', 'test'))),
                 $this->refusal(static fn (): mixed => $tools['open_file'](['path' => $cache->path('src')], new ToolCaller('t', 'test'))),
             ],
-            'an edit fetches its file too (this runtime\'s opener opens no tab, so it goes no further); what is on no side, or a folder, is no file',
+            'what is on no side, or a folder, is no file',
         );
-        $this->assertFileExists($cache->path('lib/B.php'));
     }
 
     /**
