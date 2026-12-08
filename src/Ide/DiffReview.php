@@ -79,8 +79,14 @@ final class DiffReview
         // and BEFORE this call claims its tab: the fetch is waited for, and a
         // second call for the tab meanwhile must find the claim, not race it.
         $fetched = $buffers->here($path);
-        if (\array_key_exists($tab, $this->pending)) {
-            $this->decide($tab, Verdict::PutBack); // replaced by this one
+        // Replaced by this one: what waits under its tab, and what waits for
+        // its file under another — set on the same text, putting one back
+        // would undo the other's change, or delete the file it made.
+        foreach ($this->pending as $waiting => $proposal) {
+            if ($waiting !== $tab && \realpath($path) !== $proposal['path']) {
+                continue;
+            }
+            $this->decide($waiting, Verdict::PutBack);
         }
         // Read after the put-back: one that created the file removed it.
         $created = !\is_file($path);
