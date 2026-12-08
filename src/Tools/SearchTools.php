@@ -106,7 +106,7 @@ final readonly class SearchTools
             'truncated' => \count($matches) >= ProjectSearch::MAX_RESULTS,
             'warnings' => self::warnings($engine),
             'note' => $engine->onRemote() && !$engine->searchedLocalCopyOnly()
-                ? 'Files on the remote server: a file listed may not be fetched here yet, its copy on disk empty — open_file fetches it, read_buffer then shows it.'
+                ? 'Files on the remote server: a file listed may not be fetched here yet, its copy on disk empty — open_file fetches it, read_buffer then shows it, unsaved edits included, which may differ.'
                 : 'Files on disk: a file with unsaved edits in the editor may differ — read_buffer shows it as it is.',
         ];
     }
