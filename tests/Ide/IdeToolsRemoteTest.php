@@ -148,24 +148,30 @@ final class IdeToolsRemoteTest extends TestCase
         $this->assertFileDoesNotExist($path, 'the second made it: its put-back removes it');
     }
 
-    /** A tab is one proposal, whichever file the next one is for. */
+    /**
+     * A tab is one proposal, whichever file the session's next one is for;
+     * another session's under the tab waits for the user, and turns its down.
+     */
     public function testASecondDiffForAnotherFileUnderTheTabPutsTheFirstBack(): void
     {
         [$cache, , $diffs] = $this->rig();
         $answers = [];
-        foreach (['First', 'Second'] as $which) {
+        foreach ([['First', 'same'], ['Second', 'same'], ['Third', 'other']] as [$which, $caller]) {
             $path = \realpath($cache->dir)."/src/{$which}.php";
-            EventLoop::queue(static function () use ($diffs, $path, $which, &$answers): void {
-                $answers[$which] = $diffs->open(['new_file_path' => $path, 'new_file_contents' => "<?php\n", 'tab_name' => 'tab'], new ToolCaller($which, $which));
+            EventLoop::queue(static function () use ($diffs, $path, $which, $caller, &$answers): void {
+                $answers[$which] = $diffs->open(['new_file_path' => $path, 'new_file_contents' => "<?php\n", 'tab_name' => 'tab'], new ToolCaller($caller, $caller))->texts;
             });
-            $this->await(static fn (): bool => \is_file($path), what: "the {$which} proposal's file");
+            $this->await(static function () use (&$answers, $path): bool {
+                return \is_file($path) || \array_key_exists('Third', $answers);
+            }, what: "the {$which} proposal");
         }
         $this->await(static function () use (&$answers): bool {
             return \array_key_exists('First', $answers);
         }, what: 'the first proposal to be answered');
 
-        $this->assertSame(['DIFF_REJECTED', 'tab'], $answers['First']->texts);
-        $this->assertSame(1, $diffs->rejectFrom(new ToolCaller('Second', 'Second')));
+        $this->assertSame(['First' => ['DIFF_REJECTED', 'tab'], 'Third' => ['DIFF_REJECTED', 'tab']], $answers);
+        $this->assertFileDoesNotExist(\realpath($cache->dir).'/src/Third.php', 'turned down before it was made');
+        $this->assertSame(1, $diffs->rejectFrom(new ToolCaller('same', 'same')), 'the second waits');
     }
 
     /**

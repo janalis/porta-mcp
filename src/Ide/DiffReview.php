@@ -85,11 +85,12 @@ final class DiffReview
         // What waits for this file is set on the same text: putting it back
         // would undo this one's change, or delete the file it made. Another
         // session's — under whatever tab: Claude Code names it after the
-        // file — waits for the user, and turns this one down; this session's
-        // is replaced by it, as what waits under its tab for another file is.
+        // file — waits for the user, and turns this one down, as another
+        // session's under this tab does; this session's is replaced by it.
         $real = \realpath($path);
         $sameFile = \array_filter($this->pending, static fn (array $proposal): bool => $real === $proposal['path']);
-        if (\array_any($sameFile, static fn (array $proposal): bool => $proposal['caller'] !== $caller->id)) {
+        $replaced = $sameFile + \array_intersect_key($this->pending, [$tab => true]);
+        if (\array_any($replaced, static fn (array $proposal): bool => $proposal['caller'] !== $caller->id)) {
             return $this->turnedDown($tab, $this->api->trans('Claude proposed a change to %file%, which another Claude session\'s proposal waits on — settle that one, then ask again', [
                 '%file%' => \basename($path),
             ]));
