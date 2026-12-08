@@ -31,9 +31,11 @@ use Revolt\EventLoop\Suspension;
  *
  * A file with unsaved edits here is not the text the CLI proposed against,
  * so its proposal is turned down at once rather than laid over the user's
- * work. The question can be dismissed; {@see review()} asks it again. A
- * new proposal under a pending one's tab, the client going, and
- * `closeAllDiffTabs` each reject what is pending.
+ * work, as is one for a file another Claude session's proposal waits on.
+ * The question can be dismissed; {@see review()} asks it again. A new
+ * proposal under a pending one's tab, or for the file of one the same
+ * session made, the client going, and `closeAllDiffTabs` each reject what
+ * is pending.
  *
  * The proposal is an agent's edit like any other: {@see Presence} keeps the
  * file as it was for local history and shows the agent at the change.
@@ -65,6 +67,7 @@ final class DiffReview
      *
      * @param array<string, mixed> $arguments
      */
+    // @noinspection MultipleReturnStatementsInspection -- Turn a proposal down before anything is shown: one exit would nest the whole proposal.
     public function open(array $arguments, ToolCaller $caller): TextBlocks
     {
         $path = self::string($arguments, key: 'new_file_path') ?? self::string($arguments, key: 'old_file_path') ?? throw new \InvalidArgumentException('new_file_path is required');
@@ -79,14 +82,23 @@ final class DiffReview
         // and BEFORE this call claims its tab: the fetch is waited for, and a
         // second call for the tab meanwhile must find the claim, not race it.
         $fetched = $buffers->here($path);
-        // Replaced by this one: what waits under its tab, and what waits for
-        // its file under another — set on the same text, putting one back
-        // would undo the other's change, or delete the file it made.
-        foreach ($this->pending as $waiting => $proposal) {
-            if ($waiting !== $tab && \realpath($path) !== $proposal['path']) {
-                continue;
-            }
+        // What waits for this file is set on the same text: putting it back
+        // would undo this one's change, or delete the file it made. Another
+        // session's waits for the user, and turns this one down; this
+        // session's is replaced by it, as what waits under its tab is.
+        $real = \realpath($path);
+        $sameFile = \array_filter($this->pending, static fn (array $proposal): bool => $real === $proposal['path']);
+        unset($sameFile[$tab]); // under its tab, replaced whoever made it
+        if (\array_any($sameFile, static fn (array $proposal): bool => $proposal['caller'] !== $caller->id)) {
+            return $this->turnedDown($tab, $this->api->trans('Claude proposed a change to %file%, which another Claude session\'s proposal waits on — settle that one, then ask again', [
+                '%file%' => \basename($path),
+            ]));
+        }
+        foreach (\array_keys($sameFile) as $waiting) {
             $this->decide($waiting, Verdict::PutBack);
+        }
+        if (\array_key_exists($tab, $this->pending)) {
+            $this->decide($tab, Verdict::PutBack);
         }
         // Read after the put-back: one that created the file removed it.
         $created = !\is_file($path);
@@ -101,13 +113,9 @@ final class DiffReview
         }
         $path = (string) \realpath($path);
         if (\in_array(['path' => $path, 'dirty' => true], $buffers->files(), strict: true)) {
-            $this->api->notify(
-                $this->api->trans('Claude proposed a change to %file%, which has unsaved edits here — save or discard them, then ask again', ['%file%' => \basename($path)]),
-                ToastSeverity::Warn,
-                seconds: 6.0,
-            );
-
-            return new TextBlocks(['DIFF_REJECTED', $tab]);
+            return $this->turnedDown($tab, $this->api->trans('Claude proposed a change to %file%, which has unsaved edits here — save or discard them, then ask again', [
+                '%file%' => \basename($path),
+            ]));
         }
         $this->api->openFile($path);
         $original = (string) $buffers->text($path);
@@ -129,6 +137,14 @@ final class DiffReview
         null === $copy ? $this->ask($tab) : $this->announce($tab);
 
         return $suspension->suspend();
+    }
+
+    /** A proposal turned down at once, $why said: nothing was shown, nothing waits. */
+    private function turnedDown(string $tab, string $why): TextBlocks
+    {
+        $this->api->notify($why, ToastSeverity::Warn, seconds: 6.0);
+
+        return new TextBlocks(['DIFF_REJECTED', $tab]);
     }
 
     /** Ask again about the oldest proposal still waiting; false when none is. */

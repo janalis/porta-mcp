@@ -14,6 +14,7 @@ use Porta\Plugin\Runtime\PluginManager;
 use Porta\Plugin\Runtime\PluginSettings;
 use Porta\Tests\Support\FakeRemoteTransport;
 use Porta\Tests\Support\PumpsLoop;
+use Porta\Tests\Support\StatusReads;
 use Porta\Tests\Support\TempProject;
 use Porta\Tests\Support\TestPluginRuntime;
 use Porta\Widget\CodeEditorWidget;
@@ -29,9 +30,11 @@ use Symfony\Component\EventDispatcher\EventDispatcher;
 final class IdeToolsRemoteTest extends TestCase
 {
     use PumpsLoop;
+    use StatusReads;
 
     /** Held for the test's length: dropped, a TempProject deletes its tree. */
     private TempProject $server;
+    private StatusBarWidget $status;
 
     public function testAPlaceholderIsFetchedBeforeItIsOpenedOrDiffedAgainst(): void
     {
@@ -95,9 +98,10 @@ final class IdeToolsRemoteTest extends TestCase
     }
 
     /**
-     * A second proposal for the same file under ANOTHER tab puts the first
-     * back too: both set on one text, the first's put-back deleted the file
-     * the second had made, and undid the second's change.
+     * A session's second proposal for the same file under ANOTHER tab puts
+     * its first back too: both set on one text, the first's put-back deleted
+     * the file the second had made, and undid the second's change. Another
+     * session's waits for the user: that one's is turned down at once.
      */
     public function testASecondDiffForTheSameFileUnderAnotherTabPutsTheFirstBack(): void
     {
@@ -105,21 +109,28 @@ final class IdeToolsRemoteTest extends TestCase
         $path = \realpath($cache->dir).'/src/New.php';
         $unrelated = \realpath($cache->dir).'/src/Unrelated.php';
         $answers = [];
-        EventLoop::queue(static function () use ($diffs, $unrelated, &$answers): void {
-            $answers['unrelated'] = $diffs->open(['new_file_path' => $unrelated, 'new_file_contents' => "<?php\n", 'tab_name' => 'unrelated'], new ToolCaller('u', 'u'));
-        });
-        $this->await(static fn (): bool => \is_file($unrelated), what: 'the unrelated proposal\'s file');
-        foreach (['first', 'second'] as $which) {
-            EventLoop::queue(static function () use ($diffs, $path, $which, &$answers): void {
-                $answers[$which] = $diffs->open(['new_file_path' => $path, 'new_file_contents' => "<?php // {$which}\n", 'tab_name' => $which], new ToolCaller($which, $which));
+        $propose = static function (string $file, string $tab, string $caller) use ($diffs, &$answers): void {
+            EventLoop::queue(static function () use ($diffs, $file, $tab, $caller, &$answers): void {
+                $answers[$tab] = $diffs->open(['new_file_path' => $file, 'new_file_contents' => "<?php // {$tab}\n", 'tab_name' => $tab], new ToolCaller($caller, $caller));
             });
-            $this->await(static fn (): bool => \is_file($path), what: "the {$which} proposal's file");
-        }
+        };
+        $propose($unrelated, 'unrelated', 'other');
+        $this->await(static fn (): bool => \is_file($unrelated), what: 'the unrelated proposal\'s file');
+        $propose($path, 'first', 'same');
+        $this->await(static fn (): bool => \is_file($path), what: 'the first proposal\'s file');
+        $propose($path, 'second', 'same');
         $this->await(static function () use (&$answers): bool {
             return \array_key_exists('first', $answers);
         }, what: 'the first proposal to be answered');
+        $propose($path, 'theirs', 'other');
+        $this->await(static function () use (&$answers): bool {
+            return \array_key_exists('theirs', $answers);
+        }, what: 'the other session\'s proposal to be answered');
+        $said = $this->flashText($this->status);
 
         $this->assertSame(['DIFF_REJECTED', 'first'], $answers['first']->texts, 'put back');
+        $this->assertSame(['DIFF_REJECTED', 'theirs'], $answers['theirs']->texts, 'turned down: the second waits for the user');
+        $this->assertSame('Claude proposed a change to New.php, which another Claude session\'s proposal waits on — settle that one, then ask again', $said);
         $this->assertFileExists($path, 'made again for the second');
         $this->assertArrayNotHasKey('unrelated', $answers, 'another file\'s proposal under another tab still waits');
         $this->assertSame(2, $diffs->rejectAll(), 'the second waits for its verdict, beside the unrelated one');
@@ -159,7 +170,7 @@ final class IdeToolsRemoteTest extends TestCase
         $remote = $transport->filesystem($cache->dir);
         $remote->found(['src/A.php', 'src/B.php', 'src/C.php'], asked: 0);
         $manager = new PluginManager(new EventDispatcher(), new PluginSettings($cache->dir, []));
-        $manager->wireRuntime(TestPluginRuntime::create(new CodeEditorWidget(), new StatusBarWidget(), remote: $remote, root: (string) \realpath($cache->dir)));
+        $manager->wireRuntime(TestPluginRuntime::create(new CodeEditorWidget(), $this->status = new StatusBarWidget(), remote: $remote, root: (string) \realpath($cache->dir)));
         $api = $manager->api('mcp', $cache->dir, new PluginSettings($cache->dir, []));
         $api->registerListTool(DiffReview::LIST, title: 'Proposed');
         $manager->commit($api);
