@@ -131,12 +131,17 @@ final class IdeToolsRemoteTest extends TestCase
         $said = $this->flashText($this->status);
         $propose($path, 'second', 'other');
         $answered('second by other');
+        \unlink($path); // gone from disk while the second waits
+        $propose($path, 'gone', 'other');
+        $answered('gone by other');
+        \file_put_contents($path, data: '');
 
         $this->assertSame(
             [
                 'first by same' => ['DIFF_REJECTED', 'first'], // put back
                 'theirs by other' => ['DIFF_REJECTED', 'theirs'], // turned down: the second waits for the user
                 'second by other' => ['DIFF_REJECTED', 'second'], // under its tab too
+                'gone by other' => ['DIFF_REJECTED', 'gone'], // its file gone from disk meanwhile
             ],
             $answers,
         );

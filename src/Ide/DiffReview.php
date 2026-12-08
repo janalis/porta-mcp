@@ -87,7 +87,8 @@ final class DiffReview
         // session's — under whatever tab: Claude Code names it after the
         // file — waits for the user, and turns this one down, as another
         // session's under this tab does; this session's is replaced by it.
-        $real = \realpath($path);
+        // Its folder's real path, not its own: a proposal's file may be gone from disk while it waits.
+        $real = (string) \realpath(\dirname($path)).'/'.\basename($path); // a folder that is not: matches no proposal
         $sameFile = \array_filter($this->pending, static fn (array $proposal): bool => $real === $proposal['path']);
         $replaced = $sameFile + \array_intersect_key($this->pending, [$tab => true]);
         if (\array_any($replaced, static fn (array $proposal): bool => $proposal['caller'] !== $caller->id)) {
