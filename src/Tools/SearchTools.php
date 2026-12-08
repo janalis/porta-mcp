@@ -124,7 +124,7 @@ final readonly class SearchTools
             $warnings[] = 1 === $large ? '1 file over 1 MiB was not searched.' : $large.' files over 1 MiB were not searched.';
         }
         if ($engine->searchedLocalCopyOnly()) {
-            $warnings[] = 'The server could not be searched: only the files opened here were.';
+            $warnings[] = 'Only the files opened here were searched: the server could not take this query, or could not be reached.';
         }
         if ($engine->serverSearchFailed()) {
             $warnings[] = 'The search on the server may have stopped early: some matches may be missing.';

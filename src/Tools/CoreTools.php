@@ -225,7 +225,7 @@ final readonly class CoreTools
     private function openFile(array $arguments): string
     {
         $path = $this->arguments($arguments)->requiredPath();
-        if (!\is_file($path)) {
+        if (!$this->api->openBuffers()->here($path)) {
             throw new \InvalidArgumentException(\sprintf('%s is not a file', $path));
         }
         $this->api->openFile($path);
