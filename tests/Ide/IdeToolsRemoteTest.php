@@ -64,7 +64,7 @@ final class IdeToolsRemoteTest extends TestCase
         $answers = [];
         foreach (['first', 'second'] as $which) {
             EventLoop::queue(static function () use ($diffs, $cache, $which, &$answers): void {
-                $answers[$which] = $diffs->open(['new_file_path' => $cache->path('src/A.php'), 'new_file_contents' => "<?php // {$which}\n", 'tab_name' => 'A'], new ToolCaller($which, $which));
+                $answers[$which] = $diffs->open(['new_file_path' => $cache->path('src/A.php'), 'new_file_contents' => "<?php // {$which}\n", 'tab_name' => 'A'], new ToolCaller('same', 'same'));
             });
         }
         $this->await(static fn (): bool => [] !== $transport->held, what: 'the fetch to be asked');
@@ -74,7 +74,7 @@ final class IdeToolsRemoteTest extends TestCase
             return \array_key_exists('first', $answers);
         }, what: 'the first proposal to be answered');
 
-        $this->assertSame(1, $diffs->rejectAll(), 'the second waits for its verdict');
+        $this->assertSame(1, $diffs->rejectFrom(new ToolCaller('same', 'same')), 'the second waits for its verdict');
     }
 
     /** A second proposal for a NEW file on its tab: the first's put-back removed the file, which this one makes again. */
@@ -85,7 +85,7 @@ final class IdeToolsRemoteTest extends TestCase
         $answers = [];
         foreach (['first', 'second'] as $which) {
             EventLoop::queue(static function () use ($diffs, $path, $which, &$answers): void {
-                $answers[$which] = $diffs->open(['new_file_path' => $path, 'new_file_contents' => "<?php // {$which}\n", 'tab_name' => 'New'], new ToolCaller($which, $which));
+                $answers[$which] = $diffs->open(['new_file_path' => $path, 'new_file_contents' => "<?php // {$which}\n", 'tab_name' => 'New'], new ToolCaller('same', 'same'));
             });
             $this->await(static fn (): bool => \is_file($path), what: "the {$which} proposal's file");
         }
@@ -94,14 +94,15 @@ final class IdeToolsRemoteTest extends TestCase
         }, what: 'the first proposal to be answered');
 
         $this->assertFileExists($path, 'made again for the second');
-        $this->assertSame(1, $diffs->rejectAll());
+        $this->assertSame(1, $diffs->rejectFrom(new ToolCaller('same', 'same')));
     }
 
     /**
      * A session's second proposal for the same file under ANOTHER tab puts
      * its first back too: both set on one text, the first's put-back deleted
      * the file the second had made, and undid the second's change. Another
-     * session's waits for the user: that one's is turned down at once.
+     * session's waits for the user — under whatever tab, its own name too:
+     * that one's is turned down at once.
      */
     public function testASecondDiffForTheSameFileUnderAnotherTabPutsTheFirstBack(): void
     {
@@ -111,29 +112,39 @@ final class IdeToolsRemoteTest extends TestCase
         $answers = [];
         $propose = static function (string $file, string $tab, string $caller) use ($diffs, &$answers): void {
             EventLoop::queue(static function () use ($diffs, $file, $tab, $caller, &$answers): void {
-                $answers[$tab] = $diffs->open(['new_file_path' => $file, 'new_file_contents' => "<?php // {$tab}\n", 'tab_name' => $tab], new ToolCaller($caller, $caller));
+                $answers["{$tab} by {$caller}"] = $diffs->open(['new_file_path' => $file, 'new_file_contents' => "<?php // {$tab}\n", 'tab_name' => $tab], new ToolCaller($caller, $caller))->texts;
             });
+        };
+        $answered = function (string $which) use (&$answers): void {
+            $this->await(static function () use (&$answers, $which): bool {
+                return \array_key_exists($which, $answers);
+            }, what: "{$which} to be answered");
         };
         $propose($unrelated, 'unrelated', 'other');
         $this->await(static fn (): bool => \is_file($unrelated), what: 'the unrelated proposal\'s file');
         $propose($path, 'first', 'same');
         $this->await(static fn (): bool => \is_file($path), what: 'the first proposal\'s file');
         $propose($path, 'second', 'same');
-        $this->await(static function () use (&$answers): bool {
-            return \array_key_exists('first', $answers);
-        }, what: 'the first proposal to be answered');
+        $answered('first by same');
         $propose($path, 'theirs', 'other');
-        $this->await(static function () use (&$answers): bool {
-            return \array_key_exists('theirs', $answers);
-        }, what: 'the other session\'s proposal to be answered');
+        $answered('theirs by other');
         $said = $this->flashText($this->status);
+        $propose($path, 'second', 'other');
+        $answered('second by other');
 
-        $this->assertSame(['DIFF_REJECTED', 'first'], $answers['first']->texts, 'put back');
-        $this->assertSame(['DIFF_REJECTED', 'theirs'], $answers['theirs']->texts, 'turned down: the second waits for the user');
+        $this->assertSame(
+            [
+                'first by same' => ['DIFF_REJECTED', 'first'], // put back
+                'theirs by other' => ['DIFF_REJECTED', 'theirs'], // turned down: the second waits for the user
+                'second by other' => ['DIFF_REJECTED', 'second'], // under its tab too
+            ],
+            $answers,
+        );
         $this->assertSame('Claude proposed a change to New.php, which another Claude session\'s proposal waits on — settle that one, then ask again', $said);
         $this->assertFileExists($path, 'made again for the second');
-        $this->assertArrayNotHasKey('unrelated', $answers, 'another file\'s proposal under another tab still waits');
-        $this->assertSame(2, $diffs->rejectAll(), 'the second waits for its verdict, beside the unrelated one');
+        $this->assertSame(1, $diffs->rejectFrom(new ToolCaller('other', 'other')), 'the unrelated one, only');
+        $this->assertFileExists($path, 'the second still waits');
+        $this->assertSame(1, $diffs->rejectFrom(new ToolCaller('same', 'same')));
         $this->assertFileDoesNotExist($path, 'the second made it: its put-back removes it');
     }
 
@@ -154,7 +165,7 @@ final class IdeToolsRemoteTest extends TestCase
         }, what: 'the first proposal to be answered');
 
         $this->assertSame(['DIFF_REJECTED', 'tab'], $answers['First']->texts);
-        $this->assertSame(1, $diffs->rejectAll());
+        $this->assertSame(1, $diffs->rejectFrom(new ToolCaller('Second', 'Second')));
     }
 
     /**

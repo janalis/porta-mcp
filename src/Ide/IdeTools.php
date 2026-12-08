@@ -115,9 +115,9 @@ final readonly class IdeTools
             ),
             $this->row(
                 'closeAllDiffTabs',
-                description: 'Turn down every proposal still waiting for the user.',
+                description: 'Turn down every proposal of this connection still waiting for the user.',
                 schema: $none,
-                handler: fn (array $arguments): string => \sprintf('CLOSED_%d_DIFF_TABS', $this->diffs->rejectAll()),
+                handler: fn (array $arguments, ToolCaller $caller): string => \sprintf('CLOSED_%d_DIFF_TABS', $this->diffs->rejectFrom($caller)),
                 effect: ToolEffect::Edits,
             ),
         ];

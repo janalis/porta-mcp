@@ -34,8 +34,8 @@ use Revolt\EventLoop\Suspension;
  * work, as is one for a file another Claude session's proposal waits on.
  * The question can be dismissed; {@see review()} asks it again. A new
  * proposal under a pending one's tab, or for the file of one the same
- * session made, the client going, and `closeAllDiffTabs` each reject what
- * is pending.
+ * session made, rejects what is pending, as the client going and its
+ * `closeAllDiffTabs` reject what it proposed.
  *
  * The proposal is an agent's edit like any other: {@see Presence} keeps the
  * file as it was for local history and shows the agent at the change.
@@ -84,11 +84,11 @@ final class DiffReview
         $fetched = $buffers->here($path);
         // What waits for this file is set on the same text: putting it back
         // would undo this one's change, or delete the file it made. Another
-        // session's waits for the user, and turns this one down; this
-        // session's is replaced by it, as what waits under its tab is.
+        // session's — under whatever tab: Claude Code names it after the
+        // file — waits for the user, and turns this one down; this session's
+        // is replaced by it, as what waits under its tab for another file is.
         $real = \realpath($path);
         $sameFile = \array_filter($this->pending, static fn (array $proposal): bool => $real === $proposal['path']);
-        unset($sameFile[$tab]); // under its tab, replaced whoever made it
         if (\array_any($sameFile, static fn (array $proposal): bool => $proposal['caller'] !== $caller->id)) {
             return $this->turnedDown($tab, $this->api->trans('Claude proposed a change to %file%, which another Claude session\'s proposal waits on — settle that one, then ask again', [
                 '%file%' => \basename($path),
@@ -173,29 +173,19 @@ final class DiffReview
     }
 
     /**
-     * Turn down what $caller proposed and still waits — that client went. Only
-     * its own: with two Claude Code sessions connected, one quitting put the
-     * other's proposal back and answered it "rejected".
+     * Turn down what $caller proposed and still waits — that client went, or
+     * asked for its tabs closed; how many there were. Only its own: with two
+     * Claude Code sessions connected, one quitting put the other's proposal
+     * back and answered it "rejected".
      */
-    public function rejectFrom(ToolCaller $caller): void
+    public function rejectFrom(ToolCaller $caller): int
     {
-        foreach ($this->pending as $tab => $proposal) {
-            if ($proposal['caller'] !== $caller->id) {
-                continue;
-            }
-            $this->decide($tab, Verdict::PutBack);
-        }
-    }
-
-    /** Turn every waiting proposal down — a client asked for its tabs closed; how many there were. */
-    public function rejectAll(): int
-    {
-        $count = \count($this->pending);
-        foreach (\array_keys($this->pending) as $tab) {
+        $own = \array_filter($this->pending, static fn (array $proposal): bool => $proposal['caller'] === $caller->id);
+        foreach (\array_keys($own) as $tab) {
             $this->decide($tab, Verdict::PutBack);
         }
 
-        return $count;
+        return \count($own);
     }
 
     private function decide(string $tab, Verdict $verdict): void
