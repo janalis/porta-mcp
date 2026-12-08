@@ -13,7 +13,8 @@ use Porta\Support\FiberWait;
 
 /**
  * The IDE's Find in Files as a tool: the same engine, the same excludes
- * (`.git`, `vendor`, `node_modules`…), the same cap.
+ * (`.git`, `vendor`, `node_modules`…), the same cap — and on a remote
+ * project, the same server: grep runs where every file is.
  *
  * Each call searches on a PRIVATE engine. The IDE's own is shared, and every
  * search cancels the one before it — an agent's query would have killed the
@@ -84,7 +85,7 @@ final readonly class SearchTools
             $scope = \array_map(static fn (string $path): string => $path === $root ? '.' : \substr($path, \strlen($root) + 1), $paths);
         }
         $mask = \is_string($arguments['include'] ?? null) ? $arguments['include'] : '';
-        $engine = new ProjectSearch($root, answers: $this->answers);
+        $engine = $this->api->projectSearch($this->answers);
 
         /** @var list<array{path: string, line: int, text: string}>|null $rows */
         $rows = FiberWait::within(self::TIMEOUT, static fn (\Closure $done) => $engine->search($query, $done, $options, $scope, $mask), timedOut: null);
@@ -121,6 +122,12 @@ final readonly class SearchTools
         $warnings = $engine->gaveUp() ? ['The regular expression was too costly to finish on some lines: matches there may be missing.'] : [];
         if ($large > 0) {
             $warnings[] = 1 === $large ? '1 file over 1 MiB was not searched.' : $large.' files over 1 MiB were not searched.';
+        }
+        if ($engine->searchedLocalCopyOnly()) {
+            $warnings[] = 'The server could not be searched: only the files opened here were.';
+        }
+        if ($engine->serverSearchFailed()) {
+            $warnings[] = 'The search on the server may have stopped early: some matches may be missing.';
         }
 
         return $warnings;

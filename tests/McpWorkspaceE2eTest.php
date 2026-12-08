@@ -7,9 +7,11 @@ namespace Porta\McpPlugin\Tests;
 use PHPUnit\Framework\TestCase;
 use Porta\Editor\BufferManager;
 use Porta\Event\CommandRunRequested;
+use Porta\Filesystem\RemoteFilesystem;
 use Porta\Ide;
 use Porta\LocalHistory\SnapshotStore;
 use Porta\McpPlugin\Tests\Support\TalksMcp;
+use Porta\Plugin\Runtime\PluginHost;
 use Porta\Run\RunController;
 use Porta\Search\ProjectSearch;
 use Porta\Terminal\TerminalSession;
@@ -179,6 +181,11 @@ final class McpWorkspaceE2eTest extends TestCase
                 );
                 $this->assertFalse($found['truncated']);
                 $this->assertSame([], $found['warnings'], 'grep read every file');
+                $this->assertSame(
+                    Services::resolve($ide, RemoteFilesystem::class),
+                    Services::resolve($ide, PluginHost::class)->manager->runtime()->remote,
+                    "the engine is wired with the project's remote filesystem, as Find in Files' is",
+                );
                 $project->write('lib/Many.txt', \str_repeat("hay\n", times: 600));
                 $many = $this->json('search', ['query' => 'hay']);
                 $this->assertSame([ProjectSearch::MAX_RESULTS, true], [\count($many['matches']), $many['truncated']], 'a full page says there may be more');
