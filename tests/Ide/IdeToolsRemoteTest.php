@@ -74,6 +74,26 @@ final class IdeToolsRemoteTest extends TestCase
         $this->assertSame(1, $diffs->rejectAll(), 'the second waits for its verdict');
     }
 
+    /** A second proposal for a NEW file on its tab: the first's put-back removed the file, which this one makes again. */
+    public function testASecondDiffForANewFileOnItsTabMakesItAgain(): void
+    {
+        [$cache, , $diffs] = $this->rig();
+        $path = \realpath($cache->dir).'/src/New.php'; // as a client names it: the project's real path
+        $answers = [];
+        foreach (['first', 'second'] as $which) {
+            EventLoop::queue(static function () use ($diffs, $path, $which, &$answers): void {
+                $answers[$which] = $diffs->open(['new_file_path' => $path, 'new_file_contents' => "<?php // {$which}\n", 'tab_name' => 'New'], new ToolCaller($which, $which));
+            });
+            $this->await(static fn (): bool => \is_file($path), what: "the {$which} proposal's file");
+        }
+        $this->await(static function () use (&$answers): bool {
+            return \array_key_exists('first', $answers);
+        }, what: 'the first proposal to be answered');
+
+        $this->assertFileExists($path, 'made again for the second');
+        $this->assertSame(1, $diffs->rejectAll());
+    }
+
     /**
      * A remote project with three files the server's grep found, each a placeholder here.
      *
@@ -87,7 +107,7 @@ final class IdeToolsRemoteTest extends TestCase
         $remote = $transport->filesystem($cache->dir);
         $remote->found(['src/A.php', 'src/B.php', 'src/C.php'], asked: 0);
         $manager = new PluginManager(new EventDispatcher(), new PluginSettings($cache->dir, []));
-        $manager->wireRuntime(TestPluginRuntime::create(new CodeEditorWidget(), new StatusBarWidget(), remote: $remote));
+        $manager->wireRuntime(TestPluginRuntime::create(new CodeEditorWidget(), new StatusBarWidget(), remote: $remote, root: (string) \realpath($cache->dir)));
         $api = $manager->api('mcp', $cache->dir, new PluginSettings($cache->dir, []));
         $api->registerListTool(DiffReview::LIST, title: 'Proposed');
         $manager->commit($api);

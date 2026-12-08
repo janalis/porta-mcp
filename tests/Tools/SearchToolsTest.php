@@ -32,7 +32,7 @@ final class SearchToolsTest extends TestCase
 
     public function testARemoteProjectIsSearchedOnItsServerAndSaysWhenItWasNot(): void
     {
-        $server = new TempProject(['src/A.php' => "<?php\n// needle\n"]);
+        $server = new TempProject(['src/A.php' => "<?php\n// needle\n", 'src/B.php' => "<?php\n// needle\n"]);
         $cache = new TempProject(); // nothing opened here
         $transport = new FakeRemoteTransport($server->dir);
         $manager = new PluginManager(new EventDispatcher(), new PluginSettings($cache->dir, []));
@@ -48,13 +48,18 @@ final class SearchToolsTest extends TestCase
         $root = \realpath($cache->dir);
         $this->assertIsString($root);
         $hit = $root.'/src/A.php';
-        $this->assertSame([$hit], \array_column($found['matches'], 'path'), 'found on the server');
+        $this->assertSame([$hit, $root.'/src/B.php'], \array_column($found['matches'], 'path'), 'found on the server');
         $this->assertSame([], $found['warnings']);
+        $this->assertStringStartsWith('Files on the remote server: a file listed may not be fetched here yet', $found['note']);
         $this->assertSame('', \file_get_contents($hit), 'in a folder never listed here: a placeholder now');
 
         $this->assertSame(
-            ['matches' => [], 'warnings' => ['Only the files opened here were searched: the server could not take this query, or could not be reached.']],
-            \array_intersect_key($this->call($search, "<?php\n// needle"), ['matches' => 0, 'warnings' => 0]),
+            [
+                'matches' => [],
+                'warnings' => ['Only the files opened here were searched: the server could not take this query, or could not be reached.'],
+                'note' => 'Files on disk: a file with unsaved edits in the editor may differ — read_buffer shows it as it is.',
+            ],
+            \array_intersect_key($this->call($search, "<?php\n// needle"), ['matches' => 0, 'warnings' => 0, 'note' => 0]),
             'across lines, grep cannot: the copy here is read, and the agent told',
         );
 
@@ -71,12 +76,25 @@ final class SearchToolsTest extends TestCase
         $this->assertSame("<?php\n// needle\n", \file_get_contents($hit), 'but its file was fetched');
         $this->assertSame('Opened '.$hit, $this->answer(static fn (): mixed => $tools['open_file'](['path' => $hit], new ToolCaller('t', 'test'))));
         $this->assertSame(
-            ['is not a file', 'is not a file'],
+            ['nowhere.php is not a file', 'src is not a file'],
             [
                 $this->refusal(static fn (): mixed => $tools['open_file'](['path' => $cache->path('nowhere.php')], new ToolCaller('t', 'test'))),
                 $this->refusal(static fn (): mixed => $tools['open_file'](['path' => $cache->path('src')], new ToolCaller('t', 'test'))),
             ],
             'what is on no side, or a folder, is no file',
+        );
+        $refused = static fn (\Closure $call): \Closure => static function () use ($transport, $call): mixed {
+            $transport->fail['src/B.php'] = 'permission denied'; // the fake refuses once
+
+            return $call();
+        };
+        $this->assertSame(
+            ['Could not fetch B.php from the server', 'Could not fetch B.php from the server'],
+            [
+                $this->refusal($refused(static fn (): mixed => $tools['open_file'](['path' => $root.'/src/B.php'], new ToolCaller('t', 'test')))),
+                $this->refusal($refused(static fn (): string => $opener->open($root.'/src/B.php'))),
+            ],
+            'a file there that could not be fetched is not said to be missing',
         );
     }
 
@@ -98,8 +116,8 @@ final class SearchToolsTest extends TestCase
         return (string) $this->answer(static function () use ($call): string {
             try {
                 $call();
-            } catch (\InvalidArgumentException) {
-                return 'is not a file';
+            } catch (\InvalidArgumentException $e) {
+                return (string) \preg_replace('#/\S+/#', replacement: '', subject: $e->getMessage()); // its path, the name kept
             } catch (\RuntimeException) {
                 return 'is a file';
             }

@@ -226,7 +226,7 @@ final readonly class CoreTools
     {
         $path = $this->arguments($arguments)->requiredPath();
         if (!$this->api->openBuffers()->here($path)) {
-            throw new \InvalidArgumentException(\sprintf('%s is not a file', $path));
+            throw new \InvalidArgumentException(\sprintf(\is_file($path) ? 'Could not fetch %s from the server' : '%s is not a file', $path));
         }
         $this->api->openFile($path);
         $line = $this->arguments($arguments)->position('line');

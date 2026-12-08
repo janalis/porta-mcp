@@ -78,11 +78,13 @@ final class DiffReview
         // the server: fetched first, or the change is set against nothing —
         // and BEFORE this call claims its tab: the fetch is waited for, and a
         // second call for the tab meanwhile must find the claim, not race it.
-        $created = !$buffers->here($path);
+        $fetched = $buffers->here($path);
         if (\array_key_exists($tab, $this->pending)) {
             $this->decide($tab, Verdict::PutBack); // replaced by this one
         }
-        if ($created && \is_file($path)) {
+        // Read after the put-back: one that created the file removed it.
+        $created = !\is_file($path);
+        if (!$fetched && !$created) {
             throw new \RuntimeException(\sprintf('%s could not be fetched from the server', $path));
         }
         if ($created) {

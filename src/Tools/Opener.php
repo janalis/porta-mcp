@@ -29,7 +29,7 @@ final readonly class Opener
         $target = $path ?? $this->api->activeFile() ?? throw new \RuntimeException('No text file to edit — no file is open');
         $buffers = $this->api->openBuffers();
         if (null === $buffers->text($target) && !$buffers->here($target)) {
-            throw new \InvalidArgumentException(\sprintf('%s is not a file', $target));
+            throw new \InvalidArgumentException(\sprintf(\is_file($target) ? 'Could not fetch %s from the server' : '%s is not a file', $target));
         }
         $follow = ($this->follow)();
         if ($follow && $target !== $this->api->activeFile()) {
