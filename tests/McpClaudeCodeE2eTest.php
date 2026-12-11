@@ -868,7 +868,7 @@ final class McpClaudeCodeE2eTest extends TestCase
     /** The last toast said that starts with $start. */
     private function toastSaid(Ide $ide, string $start): string
     {
-        return (string) \array_last(\array_filter(Toasts::all($ide), static fn (string $toast): bool => \str_starts_with($toast, $start)));
+        return (string) \array_first(\array_filter(Toasts::all($ide), static fn (string $toast): bool => \str_starts_with($toast, $start))); // newest first
     }
 
     /** Send an openDiff that waits behind the one shown; its id, once Porta has read it. */
