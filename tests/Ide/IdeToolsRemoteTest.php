@@ -175,6 +175,32 @@ final class IdeToolsRemoteTest extends TestCase
         $this->assertFalse($diffs->decideOldest(Verdict::Keep), 'not shown');
     }
 
+    /** A session going before its first proposal was shown takes them all: none is shown to be put back. */
+    public function testASessionGoingBeforeItsProposalsWereShownShowsNone(): void
+    {
+        [$cache, , $diffs] = $this->rig();
+        $root = (string) \realpath($cache->dir);
+        $answers = [];
+        $gone = null;
+        foreach (['One.php', 'Two.php'] as $file) {
+            EventLoop::queue(static function () use ($diffs, $root, $file, &$answers): void {
+                $answers[$file] = $diffs->open(['new_file_path' => "{$root}/src/{$file}", 'new_file_contents' => "<?php\n", 'tab_name' => $file], new ToolCaller('same', 'same'))->texts;
+            });
+        }
+        EventLoop::queue(static function () use ($diffs, &$gone): void {
+            $gone = $diffs->rejectFrom(new ToolCaller('same', 'same'));
+        });
+
+        $this->await(static function () use (&$answers): bool {
+            return 2 === \count($answers);
+        }, what: 'both answered');
+
+        $this->assertSame(2, $gone);
+        $this->assertSame(['One.php' => ['DIFF_REJECTED', 'One.php'], 'Two.php' => ['DIFF_REJECTED', 'Two.php']], $answers);
+        $this->assertStringNotContainsString('back as it was', $this->flashText($this->status), 'neither shown');
+        $this->assertFileDoesNotExist("{$root}/src/Two.php");
+    }
+
     /** Whatever showing a proposal throws is its call's to answer: the queue goes on. */
     public function testWhatAProposalThrowsIsItsCallsAndTheNextIsShown(): void
     {
@@ -189,6 +215,8 @@ final class IdeToolsRemoteTest extends TestCase
             ],
             'each answered, neither left waiting',
         );
+        $this->assertFileDoesNotExist("{$root}/src/One.php", 'made for it, and gone with it');
+        $this->assertFileDoesNotExist("{$root}/src/Two.php");
     }
 
     /** A session going takes its waiting proposals first: none is shown — its file made, the user asked — only to be put back. */

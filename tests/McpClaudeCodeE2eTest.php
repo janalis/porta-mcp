@@ -751,12 +751,15 @@ final class McpClaudeCodeE2eTest extends TestCase
      */
     public function testAProposalWaitsItsTurnAndIsTurnedDownWhenItsFileChangedMeanwhile(): void
     {
-        $project = new TempProject(['src/A.php' => "<?php\n// one\n", '.porta.json' => '{"enabledPlugins":["mcp"]}']);
+        $project = new TempProject(['src/A.php' => "<?php\n// one\n", 'src/B.php' => "<?php\n// b\n", 'lib/Real.php' => "<?php\n// real\n", '.porta.json' => '{"enabledPlugins":["mcp"]}']);
         $a = (string) \realpath($project->path('src/A.php'));
+        $b = (string) \realpath($project->path('src/B.php'));
         $new = \dirname($a).'/New.php';
+        $link = \dirname($a).'/Link.php';
+        \symlink($project->path('lib/Real.php'), $link);
 
         $this->runIde($project, $project->path('src/A.php'), [
-            100 => function (Tui $tui, VirtualTerminal $terminal, Ide $ide) use ($a, $new): void {
+            100 => function (Tui $tui, VirtualTerminal $terminal, Ide $ide) use ($a, $b, $new, $link): void {
                 $this->connectCli($this->config->dir);
                 $buffers = Services::resolve($ide, BufferManager::class);
                 $first = $this->propose($tui, $terminal, $a, text: "<?php\n// first\n", tab: 'first');
@@ -768,6 +771,10 @@ final class McpClaudeCodeE2eTest extends TestCase
                 $this->assertSame(['DIFF_REJECTED', 'second'], $this->verdict($second), 'set against the text before: turned down');
                 $this->assertContains('Claude proposed a change to A.php, which changed while it waited — ask again', Toasts::all($ide));
                 $this->assertSame("<?php\n// first\n", $buffers->get($a)?->document->getText(), 'what was kept stands');
+                $again = $this->propose($tui, $terminal, $a, text: "<?php\n// first, again\n", tab: 'again'); // the CLI's write not seen yet
+                $this->assertSame("<?php\n// first, again\n", $buffers->get($a)?->document->getText(), 'shown: the kept text, unsaved still, is not the user\'s edits');
+                $tui->handleInput("\x1b\x15");
+                $this->assertSame(['DIFF_REJECTED', 'again'], $this->verdict($again));
                 \file_put_contents($a, data: "<?php\n// first\n"); // as the CLI then does
                 \clearstatcache();
                 $ide->pollFilesystem();
@@ -793,6 +800,41 @@ final class McpClaudeCodeE2eTest extends TestCase
                 $tui->handleInput("\x1b\x19");
                 $this->assertSame(['FILE_SAVED', "<?php\n// made\n"], $this->verdict($made));
                 $this->assertSame(['DIFF_REJECTED', 'behind'], $this->verdict($behind), 'turned down, not failed as unfetched');
+
+                // Through a link: the same file, whichever name it is asked by — what was kept of it too.
+                $one = $this->propose($tui, $terminal, $link, text: "<?php\n// one link\n", tab: 'link one');
+                $two = $this->proposeBehind($link, text: "<?php\n// two link\n", tab: 'link two');
+                $tui->handleInput("\x1b\x19");
+                $this->assertSame(['FILE_SAVED', "<?php\n// one link\n"], $this->verdict($one));
+                $this->assertSame(['DIFF_REJECTED', 'link two'], $this->verdict($two), 'set against the file before what was kept');
+                \file_put_contents($link, data: "<?php\n// one link\n");
+                \clearstatcache();
+                $ide->pollFilesystem();
+
+                // What Claude read is the disk, not a tab's unsaved edits: saved while it waited, the file changed.
+                $opened = $this->propose($tui, $terminal, $b, text: "<?php\n// b, kept\n", tab: 'keep b');
+                $tui->handleInput("\x1b\x19");
+                $this->assertSame(['FILE_SAVED', "<?php\n// b, kept\n"], $this->verdict($opened));
+                \file_put_contents($b, data: "<?php\n// b, kept\n"); // written: what was kept is the file's again, not what Claude reads it as
+                \clearstatcache();
+                $ide->pollFilesystem();
+                $buffers->get($b)?->document->insert('mine ');
+                $over = $this->propose($tui, $terminal, $a, text: "<?php\n// over a\n", tab: 'over a');
+                $read = $this->proposeBehind($b, text: "<?php\n// claude b\n", tab: 'read b');
+                $this->assertTrue(Services::resolve($ide, BufferService::class)->saveBuffer($buffers->get($b) ?? throw new \LogicException('B open')));
+                $tui->handleInput("\x1b\x15");
+                $this->assertSame(['DIFF_REJECTED', 'over a'], $this->verdict($over));
+                $this->assertSame(['DIFF_REJECTED', 'read b'], $this->verdict($read));
+                $this->assertContains('Claude proposed a change to B.php, which changed while it waited — ask again', Toasts::all($ide));
+
+                // Typed into while it waited: said as unsaved edits, not as a change.
+                $over = $this->propose($tui, $terminal, $a, text: "<?php\n// over a\n", tab: 'over a');
+                $typed = $this->proposeBehind($b, text: "<?php\n// claude b\n", tab: 'typed b');
+                $buffers->get($b)?->document->insert('more ');
+                $tui->handleInput("\x1b\x15");
+                $this->assertSame(['DIFF_REJECTED', 'over a'], $this->verdict($over));
+                $this->assertSame(['DIFF_REJECTED', 'typed b'], $this->verdict($typed));
+                $this->assertContains('Claude proposed a change to B.php, which has unsaved edits here — save or discard them, then ask again', Toasts::all($ide));
             },
         ]);
     }
