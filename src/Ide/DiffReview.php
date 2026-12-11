@@ -69,7 +69,9 @@ final class DiffReview
     private int $arrivals = 0;
 
     /**
-     * @var array<string, string> path => the text a kept change left in its tab, until the CLI's write of it
+     * @var array<string, array{was: string|null, text: string}> path => a kept change: the file before it, and
+     *                                                         the text it left in its tab — until the file or the tab
+     *                                                         changes: the CLI's write of it landed, or another's
      *                            is on disk: what Claude reads the file as meanwhile — not the user's edits
      */
     private array $kept = [];
@@ -193,25 +195,41 @@ final class DiffReview
     /**
      * $path's text as Claude reads it — the disk's, as a tab holds it: a tab
      * may hold the user's unsaved edits — but, while a proposal for it is
-     * shown, what that one was set against, and after a change to it was
-     * kept, that change until the CLI's write of it lands; null when there is
-     * no file.
+     * shown, what that one was set against; null when there is no file.
      */
     private function textOf(string $path): ?string
     {
         $real = self::real($path);
         $shown = \array_first(\array_filter(\array_column($this->queue, 'shown'), static fn (?array $one): bool => $real === ($one['path'] ?? null)));
-        $disk = Files::tryRead($path);
-        $disk = null === $disk ? null : DiskText::asHeld($disk);
-        if ($disk === ($this->kept[$real] ?? null)) {
-            unset($this->kept[$real]); // written
-        }
-
         if (null !== $shown) {
             return $shown['created'] ? null : $shown['original'];
         }
 
-        return $this->kept[$real] ?? $disk;
+        return self::disk($path);
+    }
+
+    /** $path on disk, as a tab holds it; null when there is no file. */
+    private static function disk(string $path): ?string
+    {
+        $disk = Files::tryRead($path);
+
+        return null === $disk ? null : DiskText::asHeld($disk);
+    }
+
+    /**
+     * Whether a change kept to $path is not written yet: the file as it was
+     * before, its tab holding the change — anything else and it is over.
+     */
+    private function unwritten(string $path): bool
+    {
+        $real = self::real($path);
+        $kept = $this->kept[$real] ?? null;
+        $pending = null !== $kept && self::disk($path) === $kept['was'] && $this->api->openBuffers()->text($path) === $kept['text'];
+        if (!$pending) {
+            unset($this->kept[$real]);
+        }
+
+        return $pending;
     }
 
     /** $path as a proposal's is told apart: its real path — a link's target — or, gone, its folder's. */
@@ -243,8 +261,11 @@ final class DiffReview
                 // before it failed is put back: nothing would, after.
                 $shown = $this->queue[$id]['shown'];
                 unset($this->queue[$id]);
-                \array_map($this->restore(...), \array_filter([$shown]));
-                $suspension->throw($failure);
+                try {
+                    \array_map($this->restore(...), \array_filter([$shown]));
+                } finally {
+                    $suspension->throw($failure); // whatever putting back throws: the call is answered
+                }
 
                 continue;
             }
@@ -267,8 +288,13 @@ final class DiffReview
         $proposal = $this->queue[$id];
         $buffers = $this->api->openBuffers();
         $now = $this->textOf($proposal['asked']);
+        // Set against the file before a change to it was kept — the CLI's
+        // write of that still to come, it would land under this one.
+        if ($this->unwritten($proposal['asked'])) {
+            return $this->changedWhileItWaited($proposal);
+        }
         // Edits of the user's: a tab unsaved, holding other than the file —
-        // a change kept, the CLI's write of it not yet seen, is not theirs.
+        // a change kept, its write landed but not seen yet, is not theirs.
         $held = $buffers->text($proposal['asked']);
         if (\in_array(['path' => self::real($proposal['asked']), 'dirty' => true], $buffers->files(), strict: true) && $now !== $held) {
             return $this->turnedDown($proposal['tab'], $this->api->trans('Claude proposed a change to %file%, which has unsaved edits here — save or discard them, then ask again', [
@@ -276,9 +302,7 @@ final class DiffReview
             ]));
         }
         if ($now !== $proposal['base']) {
-            return $this->turnedDown($proposal['tab'], $this->api->trans('Claude proposed a change to %file%, which changed while it waited — ask again', [
-                '%file%' => \basename($proposal['asked']),
-            ]));
+            return $this->changedWhileItWaited($proposal);
         }
         // Read now, after what came before: one that created the file and
         // was put back removed it.
@@ -313,6 +337,18 @@ final class DiffReview
         null === $copy ? $this->ask($id) : $this->announce($id);
 
         return null;
+    }
+
+    /**
+     * $proposal turned down: its file changed since Claude read it.
+     *
+     * @param array{asked: string, tab: string, ...} $proposal
+     */
+    private function changedWhileItWaited(array $proposal): TextBlocks
+    {
+        return $this->turnedDown($proposal['tab'], $this->api->trans('Claude proposed a change to %file%, which changed while it waited — ask again', [
+            '%file%' => \basename($proposal['asked']),
+        ]));
     }
 
     /** A proposal turned down, $why said: nothing was shown. */
@@ -368,7 +404,7 @@ final class DiffReview
                 // file only where none is, and this one it never read.
                 \unlink($path);
             }
-            $this->kept[$path] = (string) $held;
+            $this->kept[$path] = ['was' => self::disk($path), 'text' => (string) $held];
             // The CLI writes what it is handed: in the shape it sent, not the buffer's.
             $proposal['suspension']->resume(new TextBlocks(['FILE_SAVED', DiskText::inShapeOf((string) $held, $proposal['sent'])]));
 

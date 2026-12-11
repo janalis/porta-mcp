@@ -771,12 +771,14 @@ final class McpClaudeCodeE2eTest extends TestCase
                 $this->assertSame(['DIFF_REJECTED', 'second'], $this->verdict($second), 'set against the text before: turned down');
                 $this->assertContains('Claude proposed a change to A.php, which changed while it waited — ask again', Toasts::all($ide));
                 $this->assertSame("<?php\n// first\n", $buffers->get($a)?->document->getText(), 'what was kept stands');
-                $again = $this->propose($tui, $terminal, $a, text: "<?php\n// first, again\n", tab: 'again'); // the CLI's write not seen yet
+                $early = $this->proposeBehind($a, text: "<?php\n// early\n", tab: 'early'); // another session's, the CLI's write still to come
+                $this->assertSame(['DIFF_REJECTED', 'early'], $this->verdict($early), 'set against the file before: shown, the write would land under it');
+                \file_put_contents($a, data: "<?php\n// first\n"); // as the CLI then does
+                \clearstatcache();
+                $again = $this->propose($tui, $terminal, $a, text: "<?php\n// first, again\n", tab: 'again'); // the write not seen here yet
                 $this->assertSame("<?php\n// first, again\n", $buffers->get($a)?->document->getText(), 'shown: the kept text, unsaved still, is not the user\'s edits');
                 $tui->handleInput("\x1b\x15");
                 $this->assertSame(['DIFF_REJECTED', 'again'], $this->verdict($again));
-                \file_put_contents($a, data: "<?php\n// first\n"); // as the CLI then does
-                \clearstatcache();
                 $ide->pollFilesystem();
 
                 $third = $this->propose($tui, $terminal, $a, text: "<?php\n// third\n", tab: 'third');
@@ -800,6 +802,7 @@ final class McpClaudeCodeE2eTest extends TestCase
                 $tui->handleInput("\x1b\x19");
                 $this->assertSame(['FILE_SAVED', "<?php\n// made\n"], $this->verdict($made));
                 $this->assertSame(['DIFF_REJECTED', 'behind'], $this->verdict($behind), 'turned down, not failed as unfetched');
+                $this->assertFileDoesNotExist($new, 'nor made again under the CLI\'s write of it, which makes it only where none is');
 
                 // Through a link: the same file, whichever name it is asked by — what was kept of it too.
                 $one = $this->propose($tui, $terminal, $link, text: "<?php\n// one link\n", tab: 'link one');
