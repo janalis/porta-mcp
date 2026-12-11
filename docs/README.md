@@ -91,6 +91,14 @@ Local history keeps the file as it was before Claude's first change to it. A fil
 overwritten: that proposal is turned down, with a notice to save or discard
 your edits first.
 
+Porta shows one proposal at a time. When several arrive, from one Claude
+session or from several, the others wait their turn in the order they came:
+the next is shown once you keep or put back the one in front of you, and
+none is answered "rejected" unless you rejected it. After you keep a change,
+the next proposal for the same file waits a few seconds, until Claude Code
+has written that change. A session that proposes again under the same tab
+replaces its own waiting proposal, as Claude Code does when it closes a diff.
+
 Behind the scenes, Porta listens on `127.0.0.1` only, on a port it announces
 in `~/.claude/ide/<port>.lock` (`$CLAUDE_CONFIG_DIR/ide` when that is set).
 A lock a Porta left behind when it was killed is taken back the next time one

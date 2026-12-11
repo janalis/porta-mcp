@@ -744,6 +744,75 @@ final class McpClaudeCodeE2eTest extends TestCase
     }
 
     /**
+     * A second proposal for a file whose first was just kept waits for the
+     * CLI to write the kept text: shown over it unwritten, the write read as
+     * someone else's change under the proposal.
+     */
+    public function testTheNextProposalForAFileWaitsForTheKeptChangeToBeWritten(): void
+    {
+        $project = new TempProject(['src/A.php' => "<?php\n// one\n", '.porta.json' => '{"enabledPlugins":["mcp"]}']);
+        $a = (string) \realpath($project->path('src/A.php'));
+
+        $this->runIde($project, $project->path('src/A.php'), [
+            100 => function (Tui $tui, VirtualTerminal $terminal, Ide $ide) use ($a): void {
+                $this->connectCli($this->config->dir);
+                $buffers = Services::resolve($ide, BufferManager::class);
+                $first = $this->propose($tui, $terminal, $a, text: "<?php\n// first\n", tab: 'first');
+                $second = ++$this->cliId;
+                $this->cliWrite(self::clientFrame(\json_encode(
+                    [
+                        'jsonrpc' => '2.0',
+                        'id' => $second,
+                        'method' => 'tools/call',
+                        'params' => ['name' => 'openDiff', 'arguments' => ['old_file_path' => $a, 'new_file_path' => $a, 'new_file_contents' => "<?php\n// second\n", 'tab_name' => 'second']],
+                    ],
+                    \JSON_THROW_ON_ERROR,
+                )));
+                $this->cliRequest('tools/list'); // the second has arrived: it waits its turn
+                $this->assertSame("<?php\n// first\n", $buffers->get($a)?->document->getText(), 'one shown at a time');
+
+                $tui->handleInput("\x1b\x19"); // keep
+                $this->assertSame(['FILE_SAVED', "<?php\n// first\n"], $this->verdict($first));
+                $this->cliRequest('tools/list');
+                $this->assertSame("<?php\n// first\n", $buffers->get($a)?->document->getText(), 'not over the unwritten change');
+
+                \file_put_contents($a, data: "<?php\n// first\n"); // as the CLI then does
+                \clearstatcache();
+                $written = \microtime(true);
+                $ide->pollFilesystem();
+                $this->await(static fn (): bool => "<?php\n// second\n" === $buffers->get($a)?->document->getText(), timeout: 3.0, what: 'the second shown once written');
+                $this->assertLessThan(3.0, \microtime(true) - $written, 'by the write, not the wait running out');
+                $tui->handleInput("\x1b\x15"); // put back
+                $this->assertSame(['DIFF_REJECTED', 'second'], $this->verdict($second));
+                $this->assertSame("<?php\n// first\n", $buffers->get($a)?->document->getText(), 'back to what was written');
+                $this->assertFalse($buffers->get($a)?->isDirty());
+
+                // A write that never comes holds the next back only so long —
+                // and the kept text, unsaved still, is not the user's edits.
+                $third = $this->propose($tui, $terminal, $a, text: "<?php\n// third\n", tab: 'third');
+                $fourth = ++$this->cliId;
+                $this->cliWrite(self::clientFrame(\json_encode(
+                    [
+                        'jsonrpc' => '2.0',
+                        'id' => $fourth,
+                        'method' => 'tools/call',
+                        'params' => ['name' => 'openDiff', 'arguments' => ['old_file_path' => $a, 'new_file_path' => $a, 'new_file_contents' => "<?php\n// fourth\n", 'tab_name' => 'fourth']],
+                    ],
+                    \JSON_THROW_ON_ERROR,
+                )));
+                $this->cliRequest('tools/list');
+                $tui->handleInput("\x1b\x19"); // keep — and the CLI writes nothing
+                $this->assertSame(['FILE_SAVED', "<?php\n// third\n"], $this->verdict($third));
+                $this->await(static fn (): bool => "<?php\n// fourth\n" === $buffers->get($a)?->document->getText(), timeout: 8.0, what: 'the fourth shown, the wait run out');
+                $tui->handleInput("\x1b\x15"); // put back: to the kept text
+                $this->assertSame(['DIFF_REJECTED', 'fourth'], $this->verdict($fourth));
+                $this->assertSame("<?php\n// third\n", $buffers->get($a)?->document->getText());
+                $this->assertNotContains('Claude proposed a change to A.php, which has unsaved edits here — save or discard them, then ask again', Toasts::all($ide));
+            },
+        ]);
+    }
+
+    /**
      * Two Claude Code sessions connected, and one of them quits: only its own
      * proposals are turned down. Every one was, so the other session's change
      * went back and was answered "rejected" though nobody had said so.

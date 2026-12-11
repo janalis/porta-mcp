@@ -78,10 +78,6 @@
         <source>Reject Claude's Change</source>
         <target>Claude の変更を却下</target>
       </trans-unit>
-      <trans-unit id="20">
-        <source>Claude proposed a change to %file%, which another Claude session's proposal waits on — settle that one, then ask again</source>
-        <target>Claude が %file% の変更を提案しましたが、別の Claude セッションの提案が待機中です — そちらを決めてから再度依頼してください</target>
-      </trans-unit>
     </body>
   </file>
 </xliff>
