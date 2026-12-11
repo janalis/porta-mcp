@@ -135,15 +135,60 @@ final class IdeToolsRemoteTest extends TestCase
         $this->assertFileExists($path, 'the next shown: its file made');
         $this->assertTrue($diffs->decideOldest(Verdict::PutBack));
         $this->await(static function () use (&$answers): bool {
-            return \array_key_exists('second', $answers);
-        }, what: 'the second answered');
-        $this->assertSame(['DIFF_REJECTED', 'second'], $answers['second']);
-        $this->assertFileExists($path, 'made again for theirs');
-        $this->assertSame(1, $diffs->rejectFrom(new ToolCaller('other', 'other')), 'theirs, shown');
-        $this->assertFileExists($path, 'made again for the first, again');
+            return \count($answers) > 2;
+        }, what: 'the next answered');
+        $this->assertSame(['DIFF_REJECTED', 'first'], $answers['first again'] ?? null, 'the first again, in the first\'s turn — before the second');
+        $this->assertFileExists($path, 'made again for the second');
+        $this->assertSame(1, $diffs->rejectFrom(new ToolCaller('other', 'other')), 'theirs, waiting');
+        $this->assertFileExists($path, 'the second shown still');
         $this->assertSame(1, $diffs->rejectFrom(new ToolCaller('same', 'same')));
         $this->assertFileDoesNotExist($path, 'its put-back removes it');
         $this->assertFalse($diffs->decideOldest(Verdict::Keep), 'none left');
+    }
+
+    /**
+     * A proposal is set against the file as Claude read it: one whose file
+     * changed while it waited is turned down when its turn comes — shown, it
+     * would undo the change — and said.
+     */
+    public function testAProposalWhoseFileChangedWhileItWaitedIsTurnedDown(): void
+    {
+        [$cache, , $diffs] = $this->rig();
+        $a = (string) \realpath($cache->path('src/A.php'));
+        $answers = [];
+        foreach (['shown', 'waiting'] as $which) {
+            EventLoop::queue(static function () use ($diffs, $a, $which, &$answers): void {
+                $answers[$which] = $diffs->open(['new_file_path' => $a, 'new_file_contents' => "<?php // {$which}\n", 'tab_name' => $which], new ToolCaller($which, $which))->texts;
+            });
+        }
+        $this->await(static fn (): bool => \is_file($a) && "<?php\n" === \file_get_contents($a), what: 'fetched, and the first shown');
+        $this->pump(0.2);
+        \file_put_contents($a, data: "<?php // changed meanwhile\n");
+
+        $this->assertTrue($diffs->decideOldest(Verdict::PutBack));
+        $this->await(static function () use (&$answers): bool {
+            return 2 === \count($answers);
+        }, what: 'both answered');
+
+        $this->assertSame(['DIFF_REJECTED', 'waiting'], $answers['waiting']);
+        $this->assertSame('Claude proposed a change to A.php, which changed while it waited — ask again', $this->flashText($this->status));
+        $this->assertFalse($diffs->decideOldest(Verdict::Keep), 'not shown');
+    }
+
+    /** Whatever showing a proposal throws is its call's to answer: the queue goes on. */
+    public function testWhatAProposalThrowsIsItsCallsAndTheNextIsShown(): void
+    {
+        [$cache, , $diffs] = $this->rig(sideBySide: static fn (): bool => throw new \LogicException('side by side broke'));
+        $root = (string) \realpath($cache->dir);
+
+        $this->assertSame(
+            ['side by side broke', 'side by side broke'],
+            [
+                $this->outcome(static fn (): mixed => $diffs->open(['new_file_path' => "{$root}/src/One.php", 'new_file_contents' => "<?php\n"], new ToolCaller('t', 'test'))),
+                $this->outcome(static fn (): mixed => $diffs->open(['new_file_path' => "{$root}/src/Two.php", 'new_file_contents' => "<?php\n"], new ToolCaller('t', 'test'))),
+            ],
+            'each answered, neither left waiting',
+        );
     }
 
     /** A session going takes its waiting proposals first: none is shown — its file made, the user asked — only to be put back. */
@@ -195,9 +240,11 @@ final class IdeToolsRemoteTest extends TestCase
     /**
      * A remote project with three files the server's grep found, each a placeholder here.
      *
+     * @param (\Closure(): bool)|null $sideBySide the setting, read per proposal — off by default
+     *
      * @return array{TempProject, FakeRemoteTransport, DiffReview, array<string, \Closure>}
      */
-    private function rig(): array
+    private function rig(?\Closure $sideBySide = null): array
     {
         $server = new TempProject(['src/A.php' => "<?php\n", 'src/B.php' => "<?php\n", 'src/C.php' => "<?php\n"]);
         $cache = new TempProject();
@@ -210,7 +257,7 @@ final class IdeToolsRemoteTest extends TestCase
         $api->registerListTool(DiffReview::LIST, title: 'Proposed');
         $manager->commit($api);
         $presence = new Presence($api, static fn (): bool => false, static fn (): bool => false, static fn (): float => 10.0);
-        $diffs = new DiffReview($api, $presence, static fn (): bool => false);
+        $diffs = new DiffReview($api, $presence, $sideBySide ?? static fn (): bool => false);
         $this->server = $server;
 
         return [$cache, $transport, $diffs, \array_column(new IdeTools($api, new SelectionFeed($api), $cache->dir, $diffs, $presence)->rows(), 'handler', 'id')];
@@ -224,7 +271,7 @@ final class IdeToolsRemoteTest extends TestCase
             try {
                 $call();
                 $outcome = 'opened';
-            } catch (\RuntimeException|\InvalidArgumentException $e) {
+            } catch (\RuntimeException|\LogicException $e) {
                 $outcome = $e->getMessage();
             }
         });

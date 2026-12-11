@@ -78,6 +78,10 @@
         <source>Reject Claude's Change</source>
         <target>Rechazar el cambio de Claude</target>
       </trans-unit>
+      <trans-unit id="20">
+        <source>Claude proposed a change to %file%, which changed while it waited — ask again</source>
+        <target>Claude propuso un cambio en %file%, que cambió mientras esperaba — vuelve a pedirlo</target>
+      </trans-unit>
     </body>
   </file>
 </xliff>

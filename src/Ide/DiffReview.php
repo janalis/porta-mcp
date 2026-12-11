@@ -31,16 +31,17 @@ use Revolt\EventLoop\Suspension;
  *
  * One proposal is shown at a time; the others wait their turn, in the order
  * they came, whichever Claude session sent them — none is answered "rejected"
- * unless the user rejected it. The one after a kept change to the same file
- * waits for the CLI's write to land, briefly: shown over the unwritten text,
- * the write would read as someone else's change under the user's edits.
+ * for another's coming.
  *
- * A file with unsaved edits here is not the text the CLI proposed against,
- * so its proposal is turned down when its turn comes rather than laid over
- * the user's work. The question can be dismissed; {@see review()} asks it
- * again. A session's new proposal under a tab of its own that waits
- * replaces it — rejected, as the client going and its `closeAllDiffTabs`
- * reject what it proposed.
+ * What a proposal is set against is the file as Claude read it: when its
+ * turn comes, a file changed since — another's change to it kept — or one
+ * with unsaved edits here is not that text, and the proposal is turned down
+ * rather than laid over it: shown, it would undo what was kept, and the CLI
+ * refuses to write over a file changed since it read it anyway. The
+ * question can be dismissed; {@see review()} asks it again. A session's new
+ * proposal under a tab of its own that waits takes its place, which is
+ * answered rejected, as the client going and its `closeAllDiffTabs` reject
+ * what it proposed.
  *
  * The proposal is an agent's edit like any other: {@see Presence} keeps the
  * file as it was for local history and shows the agent at the change.
@@ -56,25 +57,16 @@ final class DiffReview
     /** Unchanged lines shown before and after the change, for where it is. */
     private const int CONTEXT = 2;
 
-    /** How long the next proposal for a file waits for the CLI to write the change kept before it, in seconds. */
-    private const float SETTLE = 5.0;
-
     /**
      * Every proposal not yet answered, in the order they came: the first may
      * be shown — what it changed with it — the rest wait their turn.
      *
-     * @var array<int, array{asked: string, real: string, tab: string, sent: string, proposed: string, fetched: bool, caller: ToolCaller, suspension: Suspension<TextBlocks>, shown: array{path: string, original: string, created: bool, copy: string|null}|null}>
+     * @var array<int, array{asked: string, base: string|null, tab: string, sent: string, proposed: string, fetched: bool, caller: ToolCaller, suspension: Suspension<TextBlocks>, shown: array{path: string, original: string, created: bool, copy: string|null}|null}>
      */
     private array $queue = [];
 
     /** The last proposal's number: each is told apart by its own, a tab name being the session's to reuse. */
     private int $arrivals = 0;
-
-    /** @var array<string, string> path => the text a kept change left in its tab: not the user's unsaved edits, for the next proposal */
-    private array $kept = [];
-
-    /** The watcher that waits for a kept change to be written before the next proposal for its file; null when none waits. */
-    private ?string $settling = null;
 
     /** @param \Closure(): bool $sideBySide whether to offer the proposal to a side-by-side view too, read per proposal */
     public function __construct(
@@ -99,14 +91,16 @@ final class DiffReview
         // and BEFORE this call takes its place: the fetch is waited for, and a
         // second call for the tab meanwhile must find the first, not race it.
         $fetched = $this->api->openBuffers()->here($path);
-        $own = \array_filter($this->queue, static fn (array $proposal): bool => $proposal['caller']->id === $caller->id && $tab === $proposal['tab']);
-        \array_map($this->withdraw(...), \array_keys($own));
+        // The session's own under this tab is replaced: this one takes its
+        // turn — let go first, so what it showed is put back before this one
+        // reads what it is set against.
+        $own = \array_key_first(\array_filter($this->queue, static fn (array $proposal): bool => $proposal['caller']->id === $caller->id && $tab === $proposal['tab']));
+        \array_map(fn (int $replaced) => $this->letGo($this->queue[$replaced]), \array_filter([$own], \is_int(...)));
         /** @var Suspension<TextBlocks> $suspension */
         $suspension = EventLoop::getSuspension();
-        $this->queue[++$this->arrivals] = [
+        $this->queue[$own ?? ++$this->arrivals] = [
             'asked' => $path,
-            // Its folder's real path, not its own: a proposal's file may be gone from disk while it waits.
-            'real' => (string) \realpath(\dirname($path)).'/'.\basename($path),
+            'base' => $this->textOf($path),
             'tab' => $tab,
             'sent' => $sent,
             // Held as the buffer holds the file — no mark, `\n` breaks — or a CRLF
@@ -176,27 +170,55 @@ final class DiffReview
         return null !== $id && null !== $this->queue[$id]['shown'] ? $id : null;
     }
 
-    /** Answer $id rejected: put back if shown, else just let go of. */
+    /** Answer $id rejected — put back if shown — and show the next. */
     private function withdraw(int $id): void
     {
         $proposal = $this->queue[$id];
+        unset($this->queue[$id]);
+        $this->letGo($proposal);
+        $this->advance();
+    }
+
+    /**
+     * Answer $proposal rejected: what it showed put back first.
+     *
+     * @param array{asked: string, base: string|null, tab: string, sent: string, proposed: string, fetched: bool, caller: ToolCaller, suspension: Suspension<TextBlocks>, shown: array{path: string, original: string, created: bool, copy: string|null}|null} $proposal
+     */
+    private function letGo(array $proposal): void
+    {
         if (null !== $proposal['shown']) {
-            $this->decide($id, Verdict::PutBack);
+            $this->answer($proposal, $proposal['shown'], Verdict::PutBack);
 
             return;
         }
-        unset($this->queue[$id]);
         $proposal['suspension']->resume(new TextBlocks(['DIFF_REJECTED', $proposal['tab']]));
     }
 
     /**
-     * Show the next proposal, unless one is shown or the last kept change is
-     * still being written; one that cannot be shown is answered, and the one
-     * after it tried.
+     * $path's text as Claude read it: as Porta holds it — its tab's, else the
+     * disk's as a tab holds it — but, while a proposal for it is shown, what
+     * that one was set against; null when there is no file.
+     */
+    private function textOf(string $path): ?string
+    {
+        $real = (string) \realpath(\dirname($path)).'/'.\basename($path); // its folder's: the file may be gone
+        $shown = \array_first(\array_filter(\array_column($this->queue, 'shown'), static fn (?array $one): bool => $real === ($one['path'] ?? null)));
+        if (null !== $shown) {
+            return $shown['created'] ? null : $shown['original'];
+        }
+        $disk = \is_file($path) ? Files::tryRead($path) : null;
+
+        return $this->api->openBuffers()->text($path) ?? (null === $disk ? null : DiskText::asHeld($disk));
+    }
+
+    /**
+     * Show the next proposal, unless one is shown; one that cannot be shown
+     * is answered — what went wrong handed to its call — and the one after
+     * it tried.
      */
     private function advance(): void
     {
-        while (null === $this->settling && null === $this->shown()) {
+        while (null === $this->shown()) {
             $id = \array_key_first($this->queue);
             if (null === $id) {
                 return;
@@ -204,7 +226,9 @@ final class DiffReview
             $suspension = $this->queue[$id]['suspension'];
             try {
                 $refused = $this->present($id);
-            } catch (\RuntimeException $failure) {
+            } catch (\Throwable $failure) {
+                // Any: thrown here it reached the loop, and the call never
+                // answered, nor any proposal after it shown.
                 unset($this->queue[$id]);
                 $suspension->throw($failure);
 
@@ -228,6 +252,11 @@ final class DiffReview
     {
         $proposal = $this->queue[$id];
         $buffers = $this->api->openBuffers();
+        if ($this->textOf($proposal['asked']) !== $proposal['base']) {
+            return $this->turnedDown($proposal['tab'], $this->api->trans('Claude proposed a change to %file%, which changed while it waited — ask again', [
+                '%file%' => \basename($proposal['asked']),
+            ]));
+        }
         // Read now, after what came before: one that created the file and
         // was put back removed it.
         $created = !\is_file($proposal['asked']);
@@ -241,9 +270,7 @@ final class DiffReview
             }
         }
         $path = (string) \realpath($proposal['asked']);
-        $left = $this->kept[$path] ?? null;
-        unset($this->kept[$path]);
-        if (\in_array(['path' => $path, 'dirty' => true], $buffers->files(), strict: true) && $left !== $buffers->text($path)) {
+        if (\in_array(['path' => $path, 'dirty' => true], $buffers->files(), strict: true)) {
             return $this->turnedDown($proposal['tab'], $this->api->trans('Claude proposed a change to %file%, which has unsaved edits here — save or discard them, then ask again', [
                 '%file%' => \basename($path),
             ]));
@@ -284,6 +311,19 @@ final class DiffReview
             return; // decided already, or never asked
         }
         unset($this->queue[$id]);
+        $this->answer($proposal, $shown, $verdict);
+        $this->advance();
+    }
+
+    /**
+     * Settle shown $proposal by $verdict: kept, the text handed back; put
+     * back, the old text back — and said either way.
+     *
+     * @param array{asked: string, base: string|null, tab: string, sent: string, proposed: string, fetched: bool, caller: ToolCaller, suspension: Suspension<TextBlocks>, shown: mixed} $proposal
+     * @param array{path: string, original: string, created: bool, copy: string|null}                                                                                                   $shown
+     */
+    private function answer(array $proposal, array $shown, Verdict $verdict): void
+    {
         $this->api->updateList(self::LIST, []);
         $path = $shown['path'];
         $file = \basename($path);
@@ -311,10 +351,8 @@ final class DiffReview
                 // file only where none is, and this one it never read.
                 \unlink($path);
             }
-            $this->kept[$path] = (string) $held;
             // The CLI writes what it is handed: in the shape it sent, not the buffer's.
             $proposal['suspension']->resume(new TextBlocks(['FILE_SAVED', DiskText::inShapeOf((string) $held, $proposal['sent'])]));
-            $this->settle($path);
 
             return;
         }
@@ -325,32 +363,6 @@ final class DiffReview
             $buffers->delete($path);
         }
         $proposal['suspension']->resume(new TextBlocks(['DIFF_REJECTED', $proposal['tab']]));
-        $this->advance();
-    }
-
-    /**
-     * After a change to $path was kept: the next proposal, if it is for the
-     * same file, once the CLI's write has landed — its tab reads as saved —
-     * or {@see SETTLE} seconds on, whichever is first.
-     */
-    private function settle(string $path): void
-    {
-        $next = \array_key_first($this->queue);
-        if (null === $next || $path !== $this->queue[$next]['real']) {
-            $this->advance();
-
-            return;
-        }
-        $deadline = \microtime(true) + self::SETTLE;
-        $this->settling = EventLoop::repeat(0.1, function (string $watcher) use ($path, $deadline): void {
-            $unwritten = \in_array(['path' => $path, 'dirty' => true], $this->api->openBuffers()->files(), strict: true);
-            if ($unwritten && \microtime(true) < $deadline) {
-                return;
-            }
-            EventLoop::cancel($watcher);
-            $this->settling = null;
-            $this->advance();
-        });
     }
 
     /** Say a proposal waits, and how to settle it, for as long as it does. */

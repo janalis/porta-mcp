@@ -92,12 +92,14 @@ overwritten: that proposal is turned down, with a notice to save or discard
 your edits first.
 
 Porta shows one proposal at a time. When several arrive, from one Claude
-session or from several, the others wait their turn in the order they came:
-the next is shown once you keep or put back the one in front of you, and
-none is answered "rejected" unless you rejected it. After you keep a change,
-the next proposal for the same file waits a few seconds, until Claude Code
-has written that change. A session that proposes again under the same tab
-replaces its own waiting proposal, as Claude Code does when it closes a diff.
+session or from several, the others wait their turn in the order they came,
+and the next is shown once you keep or put back the one in front of you. A
+proposal is not answered "rejected" because another came. When its turn
+comes, a proposal whose file changed while it waited (you kept another change
+to it) is turned down with a notice, as one for a file with unsaved edits is:
+Claude wrote it against the text as it was, so Claude asks again. A session
+that proposes again under the same tab replaces its own earlier proposal,
+which takes its turn, as Claude Code does when it closes a diff.
 
 Behind the scenes, Porta listens on `127.0.0.1` only, on a port it announces
 in `~/.claude/ide/<port>.lock` (`$CLAUDE_CONFIG_DIR/ide` when that is set).

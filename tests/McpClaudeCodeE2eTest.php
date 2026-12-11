@@ -744,72 +744,75 @@ final class McpClaudeCodeE2eTest extends TestCase
     }
 
     /**
-     * A second proposal for a file whose first was just kept waits for the
-     * CLI to write the kept text: shown over it unwritten, the write read as
-     * someone else's change under the proposal.
+     * A proposal waits its turn behind another for the same file — and is
+     * set against the text Claude read: the one in front kept, it is turned
+     * down, said; put back, it is shown. A new file's alike: made and kept
+     * in front, the one behind is turned down, not failed.
      */
-    public function testTheNextProposalForAFileWaitsForTheKeptChangeToBeWritten(): void
+    public function testAProposalWaitsItsTurnAndIsTurnedDownWhenItsFileChangedMeanwhile(): void
     {
         $project = new TempProject(['src/A.php' => "<?php\n// one\n", '.porta.json' => '{"enabledPlugins":["mcp"]}']);
         $a = (string) \realpath($project->path('src/A.php'));
+        $new = \dirname($a).'/New.php';
 
         $this->runIde($project, $project->path('src/A.php'), [
-            100 => function (Tui $tui, VirtualTerminal $terminal, Ide $ide) use ($a): void {
+            100 => function (Tui $tui, VirtualTerminal $terminal, Ide $ide) use ($a, $new): void {
                 $this->connectCli($this->config->dir);
                 $buffers = Services::resolve($ide, BufferManager::class);
                 $first = $this->propose($tui, $terminal, $a, text: "<?php\n// first\n", tab: 'first');
-                $second = ++$this->cliId;
-                $this->cliWrite(self::clientFrame(\json_encode(
-                    [
-                        'jsonrpc' => '2.0',
-                        'id' => $second,
-                        'method' => 'tools/call',
-                        'params' => ['name' => 'openDiff', 'arguments' => ['old_file_path' => $a, 'new_file_path' => $a, 'new_file_contents' => "<?php\n// second\n", 'tab_name' => 'second']],
-                    ],
-                    \JSON_THROW_ON_ERROR,
-                )));
-                $this->cliRequest('tools/list'); // the second has arrived: it waits its turn
+                $second = $this->proposeBehind($a, text: "<?php\n// second\n", tab: 'second');
                 $this->assertSame("<?php\n// first\n", $buffers->get($a)?->document->getText(), 'one shown at a time');
 
                 $tui->handleInput("\x1b\x19"); // keep
                 $this->assertSame(['FILE_SAVED', "<?php\n// first\n"], $this->verdict($first));
-                $this->cliRequest('tools/list');
-                $this->assertSame("<?php\n// first\n", $buffers->get($a)?->document->getText(), 'not over the unwritten change');
-
+                $this->assertSame(['DIFF_REJECTED', 'second'], $this->verdict($second), 'set against the text before: turned down');
+                $this->assertContains('Claude proposed a change to A.php, which changed while it waited — ask again', Toasts::all($ide));
+                $this->assertSame("<?php\n// first\n", $buffers->get($a)?->document->getText(), 'what was kept stands');
                 \file_put_contents($a, data: "<?php\n// first\n"); // as the CLI then does
                 \clearstatcache();
-                $written = \microtime(true);
                 $ide->pollFilesystem();
-                $this->await(static fn (): bool => "<?php\n// second\n" === $buffers->get($a)?->document->getText(), timeout: 3.0, what: 'the second shown once written');
-                $this->assertLessThan(3.0, \microtime(true) - $written, 'by the write, not the wait running out');
-                $tui->handleInput("\x1b\x15"); // put back
-                $this->assertSame(['DIFF_REJECTED', 'second'], $this->verdict($second));
-                $this->assertSame("<?php\n// first\n", $buffers->get($a)?->document->getText(), 'back to what was written');
-                $this->assertFalse($buffers->get($a)?->isDirty());
 
-                // A write that never comes holds the next back only so long —
-                // and the kept text, unsaved still, is not the user's edits.
                 $third = $this->propose($tui, $terminal, $a, text: "<?php\n// third\n", tab: 'third');
-                $fourth = ++$this->cliId;
-                $this->cliWrite(self::clientFrame(\json_encode(
-                    [
-                        'jsonrpc' => '2.0',
-                        'id' => $fourth,
-                        'method' => 'tools/call',
-                        'params' => ['name' => 'openDiff', 'arguments' => ['old_file_path' => $a, 'new_file_path' => $a, 'new_file_contents' => "<?php\n// fourth\n", 'tab_name' => 'fourth']],
-                    ],
-                    \JSON_THROW_ON_ERROR,
-                )));
-                $this->cliRequest('tools/list');
-                $tui->handleInput("\x1b\x19"); // keep — and the CLI writes nothing
-                $this->assertSame(['FILE_SAVED', "<?php\n// third\n"], $this->verdict($third));
-                $this->await(static fn (): bool => "<?php\n// fourth\n" === $buffers->get($a)?->document->getText(), timeout: 8.0, what: 'the fourth shown, the wait run out');
-                $tui->handleInput("\x1b\x15"); // put back: to the kept text
+                $fourth = $this->proposeBehind($a, text: "<?php\n// fourth\n", tab: 'fourth');
+                $tui->handleInput("\x1b\x15"); // put back
+                $this->assertSame(['DIFF_REJECTED', 'third'], $this->verdict($third));
+                $this->await(static fn (): bool => "<?php\n// fourth\n" === $buffers->get($a)?->document->getText(), what: 'the fourth shown: its file as it read it');
+                $tui->handleInput("\x1b\x15");
                 $this->assertSame(['DIFF_REJECTED', 'fourth'], $this->verdict($fourth));
-                $this->assertSame("<?php\n// third\n", $buffers->get($a)?->document->getText());
-                $this->assertNotContains('Claude proposed a change to A.php, which has unsaved edits here — save or discard them, then ask again', Toasts::all($ide));
+
+                $unmade = $this->propose($tui, $terminal, $new, text: "<?php\n// unmade\n", tab: 'unmade');
+                $after = $this->proposeBehind($new, text: "<?php\n// after\n", tab: 'after');
+                $tui->handleInput("\x1b\x15"); // put back: the file unmade, as the one behind read it — none
+                $this->assertSame(['DIFF_REJECTED', 'unmade'], $this->verdict($unmade));
+                $this->await(static fn (): bool => "<?php\n// after\n" === $buffers->get($new)?->document->getText(), what: 'the one behind shown, the file made for it');
+                $tui->handleInput("\x1b\x15");
+                $this->assertSame(['DIFF_REJECTED', 'after'], $this->verdict($after));
+
+                $made = $this->propose($tui, $terminal, $new, text: "<?php\n// made\n", tab: 'made');
+                $behind = $this->proposeBehind($new, text: "<?php\n// behind\n", tab: 'behind');
+                $tui->handleInput("\x1b\x19");
+                $this->assertSame(['FILE_SAVED', "<?php\n// made\n"], $this->verdict($made));
+                $this->assertSame(['DIFF_REJECTED', 'behind'], $this->verdict($behind), 'turned down, not failed as unfetched');
             },
         ]);
+    }
+
+    /** Send an openDiff that waits behind the one shown; its id, once Porta has read it. */
+    private function proposeBehind(string $path, string $text, string $tab): int
+    {
+        $id = ++$this->cliId;
+        $this->cliWrite(self::clientFrame(\json_encode(
+            [
+                'jsonrpc' => '2.0',
+                'id' => $id,
+                'method' => 'tools/call',
+                'params' => ['name' => 'openDiff', 'arguments' => ['old_file_path' => $path, 'new_file_path' => $path, 'new_file_contents' => $text, 'tab_name' => $tab]],
+            ],
+            \JSON_THROW_ON_ERROR,
+        )));
+        $this->cliRequest('tools/list'); // answered after it: it was read
+
+        return $id;
     }
 
     /**
