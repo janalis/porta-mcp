@@ -65,7 +65,7 @@ final class SearchToolsTest extends TestCase
 
         $transport->dropsGrep = true;
         $this->assertSame(
-            ['The search on the server did not read everything (a folder it could not open, or it stopped early): some matches may be missing.'],
+            ['The search on the server may not have read everything (a file or folder it could not open, or an early stop): some matches may be missing.'],
             $this->call($search, 'needle')['warnings'],
         );
 

@@ -129,7 +129,7 @@ final readonly class SearchTools
             $warnings[] = 'Only the files opened here were searched: the server could not take this query, or could not be reached.';
         }
         if ($engine->serverSearchFailed()) {
-            $warnings[] = 'The search on the server did not read everything (a folder it could not open, or it stopped early): some matches may be missing.';
+            $warnings[] = 'The search on the server may not have read everything (a file or folder it could not open, or an early stop): some matches may be missing.';
         }
 
         return $warnings;
