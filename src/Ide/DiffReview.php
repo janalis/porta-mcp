@@ -69,10 +69,10 @@ final class DiffReview
     private int $arrivals = 0;
 
     /**
-     * @var array<string, array{was: string|null, text: string}> path => a kept change: the file before it, and
+     * @var array<string, array{was: string|null, text: string, caller: string}> path => a kept change: the file before it, and
      *                                                         the text it left in its tab — until the file or the tab
-     *                                                         changes: the CLI's write of it landed, or another's
-     *                            is on disk: what Claude reads the file as meanwhile — not the user's edits
+     *                                                         changes: the CLI's write of it landed, or another's —
+     *                                                         or its session goes
      */
     private array $kept = [];
 
@@ -160,6 +160,8 @@ final class DiffReview
     public function rejectFrom(ToolCaller $caller): int
     {
         $own = \array_filter($this->queue, static fn (array $proposal): bool => $proposal['caller']->id === $caller->id);
+        // What it kept and has not written, it never will: no longer waited for.
+        $this->kept = \array_filter($this->kept, static fn (array $kept): bool => $kept['caller'] !== $caller->id);
         // All gone before the next is shown: shown between, one of these was
         // shown to be put back at once.
         $this->queue = \array_diff_key($this->queue, $own);
@@ -404,7 +406,9 @@ final class DiffReview
                 // file only where none is, and this one it never read.
                 \unlink($path);
             }
-            $this->kept[$path] = ['was' => self::disk($path), 'text' => (string) $held];
+            // Waited for until written — unless it changes nothing, and there is no write to wait for.
+            $kept = ['was' => self::disk($path), 'text' => (string) $held, 'caller' => $proposal['caller']->id];
+            $this->kept = [...$this->kept, ...\array_filter([$path => $kept], static fn (array $one): bool => $one['was'] !== $one['text'])];
             // The CLI writes what it is handed: in the shape it sent, not the buffer's.
             $proposal['suspension']->resume(new TextBlocks(['FILE_SAVED', DiskText::inShapeOf((string) $held, $proposal['sent'])]));
 

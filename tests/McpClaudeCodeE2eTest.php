@@ -6,6 +6,7 @@ namespace Porta\McpPlugin\Tests;
 
 use PHPUnit\Framework\TestCase;
 use Porta\Config\CommandRegistry;
+use Porta\Editor\Buffer;
 use Porta\Editor\BufferManager;
 use Porta\Editor\BufferService;
 use Porta\Editor\DiagnosticSeverity;
@@ -771,8 +772,8 @@ final class McpClaudeCodeE2eTest extends TestCase
                 $this->assertSame(['DIFF_REJECTED', 'second'], $this->verdict($second), 'set against the text before: turned down');
                 $this->assertContains('Claude proposed a change to A.php, which changed while it waited — ask again', Toasts::all($ide));
                 $this->assertSame("<?php\n// first\n", $buffers->get($a)?->document->getText(), 'what was kept stands');
-                $early = $this->proposeBehind($a, text: "<?php\n// early\n", tab: 'early'); // another session's, the CLI's write still to come
-                $this->assertSame(['DIFF_REJECTED', 'early'], $this->verdict($early), 'set against the file before: shown, the write would land under it');
+                $early = $this->proposeTurnedDown($a, text: "<?php\n// early\n", tab: 'early'); // another session's, the CLI's write still to come
+                $this->assertSame(['DIFF_REJECTED', 'early'], $early, 'set against the file before: shown, the write would land under it');
                 \file_put_contents($a, data: "<?php\n// first\n"); // as the CLI then does
                 \clearstatcache();
                 $again = $this->propose($tui, $terminal, $a, text: "<?php\n// first, again\n", tab: 'again'); // the write not seen here yet
@@ -824,7 +825,9 @@ final class McpClaudeCodeE2eTest extends TestCase
                 $buffers->get($b)?->document->insert('mine ');
                 $over = $this->propose($tui, $terminal, $a, text: "<?php\n// over a\n", tab: 'over a');
                 $read = $this->proposeBehind($b, text: "<?php\n// claude b\n", tab: 'read b');
-                $this->assertTrue(Services::resolve($ide, BufferService::class)->saveBuffer($buffers->get($b) ?? throw new \LogicException('B open')));
+                $open = $buffers->get($b);
+                $this->assertInstanceOf(Buffer::class, $open);
+                $this->assertTrue(Services::resolve($ide, BufferService::class)->saveBuffer($open));
                 $tui->handleInput("\x1b\x15");
                 $this->assertSame(['DIFF_REJECTED', 'over a'], $this->verdict($over));
                 $this->assertSame(['DIFF_REJECTED', 'read b'], $this->verdict($read));
@@ -838,12 +841,58 @@ final class McpClaudeCodeE2eTest extends TestCase
                 $this->assertSame(['DIFF_REJECTED', 'over a'], $this->verdict($over));
                 $this->assertSame(['DIFF_REJECTED', 'typed b'], $this->verdict($typed));
                 $this->assertContains('Claude proposed a change to B.php, which has unsaved edits here — save or discard them, then ask again', Toasts::all($ide));
+
+                // A change kept that changes nothing has no write to wait for: what comes next is shown.
+                $as = (string) \file_get_contents($a); // the tab's too: saved
+                $same = $this->propose($tui, $terminal, $a, text: $as, tab: 'same');
+                $tui->handleInput("\x1b\x19");
+                $this->assertSame(['FILE_SAVED', $as], $this->verdict($same));
+                $next = $this->propose($tui, $terminal, $a, text: "<?php\n// next\n", tab: 'next');
+                $tui->handleInput("\x1b\x15");
+                $this->assertSame(['DIFF_REJECTED', 'next'], $this->verdict($next));
+
+                // Kept, and its session gone before writing it: no write is coming — the change is unsaved here, said so.
+                $orphan = $this->propose($tui, $terminal, $a, text: "<?php\n// orphan\n", tab: 'orphan');
+                $tui->handleInput("\x1b\x19");
+                $this->assertSame(['FILE_SAVED', "<?php\n// orphan\n"], $this->verdict($orphan));
+                $this->assertSame(['CLOSED_0_DIFF_TABS', false], $this->cliCall('closeAllDiffTabs'));
+                $this->assertSame(['DIFF_REJECTED', 'after it'], $this->proposeTurnedDown($a, text: "<?php\n// after it\n", tab: 'after it'));
+                $this->assertSame('Claude proposed a change to A.php, which has unsaved edits here — save or discard them, then ask again', $this->toastSaid(
+                    $ide,
+                    'Claude proposed a change to A.php',
+                ));
             },
         ]);
     }
 
+    /** The last toast said that starts with $start. */
+    private function toastSaid(Ide $ide, string $start): string
+    {
+        return (string) \array_last(\array_filter(Toasts::all($ide), static fn (string $toast): bool => \str_starts_with($toast, $start)));
+    }
+
     /** Send an openDiff that waits behind the one shown; its id, once Porta has read it. */
     private function proposeBehind(string $path, string $text, string $tab): int
+    {
+        $id = $this->send($path, $text, $tab);
+        $this->cliRequest('tools/list'); // answered after it: it was read
+
+        return $id;
+    }
+
+    /**
+     * Send an openDiff answered at once, turned down: its answer — awaited
+     * straight away, as one read past waiting for another is dropped.
+     *
+     * @return list<string>
+     */
+    private function proposeTurnedDown(string $path, string $text, string $tab): array
+    {
+        return $this->verdict($this->send($path, $text, $tab));
+    }
+
+    /** Send an openDiff; its id. */
+    private function send(string $path, string $text, string $tab): int
     {
         $id = ++$this->cliId;
         $this->cliWrite(self::clientFrame(\json_encode(
@@ -855,7 +904,6 @@ final class McpClaudeCodeE2eTest extends TestCase
             ],
             \JSON_THROW_ON_ERROR,
         )));
-        $this->cliRequest('tools/list'); // answered after it: it was read
 
         return $id;
     }
