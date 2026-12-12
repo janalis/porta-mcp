@@ -690,6 +690,45 @@ final class McpClaudeCodeE2eTest extends TestCase
     }
 
     /**
+     * Kept as sent, LF, for a CRLF file — or CRLF for an LF one: the same
+     * text, but the CLI's write of it rewrites every line ending — a write still to come, waited for. Shown
+     * before it lands, the one after had it land under its tab, said as a
+     * change on disk and remembered as one under the user's edits.
+     */
+    public function testAChangeKeptThatChangesOnlyLineEndingsIsWaitedFor(): void
+    {
+        $project = new TempProject(['src/A.php' => "<?php\r\n// one\r\n", '.porta.json' => '{"enabledPlugins":["mcp"]}']);
+        $a = (string) \realpath($project->path('src/A.php'));
+
+        $this->runIde($project, $project->path('src/A.php'), [
+            100 => function (Tui $tui, VirtualTerminal $terminal, Ide $ide) use ($a): void {
+                $this->connectCli($this->config->dir);
+                $buffers = Services::resolve($ide, BufferManager::class);
+                $same = $this->propose($tui, $terminal, $a, text: "<?php\n// one\n", tab: 'same');
+                $tui->handleInput("\x1b\x19"); // keep
+                $this->assertSame(['FILE_SAVED', "<?php\n// one\n"], $this->verdict($same));
+                $this->assertSame(['DIFF_REJECTED', 'early'], $this->proposeTurnedDown($a, text: "<?php\n// early\n", tab: 'early'), 'its write still to come');
+                \file_put_contents($a, data: "<?php\n// one\n"); // as the CLI then does
+                \clearstatcache();
+                $ide->pollFilesystem();
+
+                $next = $this->propose($tui, $terminal, $a, text: "<?php\n// next\n", tab: 'next');
+                $tui->handleInput("\x1b\x15"); // put back
+                $this->assertSame(['DIFF_REJECTED', 'next'], $this->verdict($next));
+                $this->assertSame("<?php\n// one\n", \file_get_contents($a), 'as the CLI wrote it');
+                $this->assertFalse($buffers->get($a)?->diskChangedUnderEdit, 'no change on disk under edits');
+                $this->assertSame([], \array_filter(Toasts::all($ide), static fn (string $toast): bool => \str_contains($toast, 'disk')), 'nothing said of one');
+
+                // And the other way: CRLF sent for what is LF now.
+                $back = $this->propose($tui, $terminal, $a, text: "<?php\r\n// one\r\n", tab: 'back');
+                $tui->handleInput("\x1b\x19");
+                $this->assertSame(['FILE_SAVED', "<?php\r\n// one\r\n"], $this->verdict($back));
+                $this->assertSame(['DIFF_REJECTED', 'late'], $this->proposeTurnedDown($a, text: "<?php\n// late\n", tab: 'late'), 'that write still to come too');
+            },
+        ]);
+    }
+
+    /**
      * Proposed as LF with no mark, for a CRLF file that has one: the side-by-side
      * copy is set beside the file on disk, so it takes the file's shape — or
      * every line of the comparison differs, and the one real edit hides.
@@ -851,11 +890,19 @@ final class McpClaudeCodeE2eTest extends TestCase
                 $tui->handleInput("\x1b\x15");
                 $this->assertSame(['DIFF_REJECTED', 'next'], $this->verdict($next));
 
-                // Kept, and its session gone before writing it: no write is coming — the change is unsaved here, said so.
+                // Kept, its tabs closed: the write may still come — waited for.
                 $orphan = $this->propose($tui, $terminal, $a, text: "<?php\n// orphan\n", tab: 'orphan');
                 $tui->handleInput("\x1b\x19");
                 $this->assertSame(['FILE_SAVED', "<?php\n// orphan\n"], $this->verdict($orphan));
                 $this->assertSame(['CLOSED_0_DIFF_TABS', false], $this->cliCall('closeAllDiffTabs'));
+                $this->assertSame(['DIFF_REJECTED', 'closed'], $this->proposeTurnedDown($a, text: "<?php\n// closed\n", tab: 'closed'));
+                $this->assertSame('Claude proposed a change to A.php, which changed while it waited — ask again', $this->toastSaid($ide, 'Claude proposed a change to A.php'));
+                // …its session gone before writing it: no write is coming — the change is unsaved here, said so.
+                \fclose($this->cli);
+                $this->connectCli($this->config->dir);
+                // Two round trips: the hang-up was waiting before they arrived.
+                $this->cliRequest('tools/list');
+                $this->cliRequest('tools/list');
                 $this->assertSame(['DIFF_REJECTED', 'after it'], $this->proposeTurnedDown($a, text: "<?php\n// after it\n", tab: 'after it'));
                 $this->assertSame('Claude proposed a change to A.php, which has unsaved edits here — save or discard them, then ask again', $this->toastSaid(
                     $ide,

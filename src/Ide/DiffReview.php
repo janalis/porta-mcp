@@ -152,16 +152,25 @@ final class DiffReview
     }
 
     /**
-     * Turn down what $caller proposed and still waits — that client went, or
-     * asked for its tabs closed; how many there were. Only its own: with two
-     * Claude Code sessions connected, one quitting put the other's proposal
-     * back and answered it "rejected".
+     * $caller went: what it proposed is turned down, and what it kept and has
+     * not written, it never will — no longer waited for.
+     */
+    public function leftBy(ToolCaller $caller): void
+    {
+        $this->kept = \array_filter($this->kept, static fn (array $kept): bool => $kept['caller'] !== $caller->id);
+        $this->rejectFrom($caller);
+    }
+
+    /**
+     * Turn down what $caller proposed and still waits — it asked for its tabs
+     * closed, or went; how many there were. Only its own: with two Claude
+     * Code sessions connected, one quitting put the other's proposal back
+     * and answered it "rejected". What it kept is still waited for: a CLI
+     * may close its tabs before it writes.
      */
     public function rejectFrom(ToolCaller $caller): int
     {
         $own = \array_filter($this->queue, static fn (array $proposal): bool => $proposal['caller']->id === $caller->id);
-        // What it kept and has not written, it never will: no longer waited for.
-        $this->kept = \array_filter($this->kept, static fn (array $kept): bool => $kept['caller'] !== $caller->id);
         // All gone before the next is shown: shown between, one of these was
         // shown to be put back at once.
         $this->queue = \array_diff_key($this->queue, $own);
@@ -219,14 +228,15 @@ final class DiffReview
     }
 
     /**
-     * Whether a change kept to $path is not written yet: the file as it was
-     * before, its tab holding the change — anything else and it is over.
+     * Whether a change kept to $path is not written yet: the file's bytes as
+     * they were before, its tab holding the change — anything else and it is
+     * over.
      */
     private function unwritten(string $path): bool
     {
         $real = self::real($path);
         $kept = $this->kept[$real] ?? null;
-        $pending = null !== $kept && self::disk($path) === $kept['was'] && $this->api->openBuffers()->text($path) === $kept['text'];
+        $pending = null !== $kept && Files::tryRead($path) === $kept['was'] && $this->api->openBuffers()->text($path) === $kept['text'];
         if (!$pending) {
             unset($this->kept[$real]);
         }
@@ -406,11 +416,14 @@ final class DiffReview
                 // file only where none is, and this one it never read.
                 \unlink($path);
             }
-            // Waited for until written — unless it changes nothing, and there is no write to wait for.
-            $kept = ['was' => self::disk($path), 'text' => (string) $held, 'caller' => $proposal['caller']->id];
-            $this->kept = [...$this->kept, ...\array_filter([$path => $kept], static fn (array $one): bool => $one['was'] !== $one['text'])];
             // The CLI writes what it is handed: in the shape it sent, not the buffer's.
-            $proposal['suspension']->resume(new TextBlocks(['FILE_SAVED', DiskText::inShapeOf((string) $held, $proposal['sent'])]));
+            $written = DiskText::inShapeOf((string) $held, $proposal['sent']);
+            // Waited for until written — unless it writes the very bytes there,
+            // and there is no write to wait for: one that only changes line
+            // endings is a write too, landing under whatever is shown next.
+            $kept = ['was' => Files::tryRead($path), 'text' => (string) $held, 'caller' => $proposal['caller']->id];
+            $this->kept = [...$this->kept, ...\array_filter([$path => $kept], static fn (array $one): bool => $one['was'] !== $written)];
+            $proposal['suspension']->resume(new TextBlocks(['FILE_SAVED', $written]));
 
             return;
         }
