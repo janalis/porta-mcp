@@ -175,6 +175,39 @@ final class IdeToolsRemoteTest extends TestCase
         $this->assertFalse($diffs->decideOldest(Verdict::Keep), 'not shown');
     }
 
+    /**
+     * Esc in the CLI while it asks sends close_tab for the proposal's tab, and
+     * nothing else: that session's proposal under it is turned down — shown,
+     * put back; waiting, dropped — or it stays on screen with nobody to answer.
+     * Another session's tab of the same name is not its to close.
+     */
+    public function testClosingItsTabTurnsDownThatSessionsProposal(): void
+    {
+        [$cache, , $diffs, $tools] = $this->rig();
+        $root = (string) \realpath($cache->dir);
+        $answers = [];
+        foreach (['One' => 'same', 'Two' => 'same', 'Three' => 'other'] as $file => $caller) {
+            EventLoop::queue(static function () use ($diffs, $root, $file, $caller, &$answers): void {
+                $answers[$file] = $diffs->open(['new_file_path' => "{$root}/src/{$file}.php", 'new_file_contents' => "<?php\n", 'tab_name' => 'tab '.$file], new ToolCaller($caller, $caller))->texts;
+            });
+        }
+        $this->await(static fn (): bool => \is_file("{$root}/src/One.php"), what: 'the first shown');
+
+        $this->assertSame('TAB_CLOSED', $tools['close_tab'](['tab_name' => 'tab Two'], new ToolCaller('other', 'other')));
+        $this->pump(0.2);
+        $this->assertSame([], $answers, 'not its tab to close');
+        $this->assertSame('TAB_CLOSED', $tools['close_tab'](['tab_name' => 'tab Two'], new ToolCaller('same', 'same')));
+        $this->assertSame('TAB_CLOSED', $tools['close_tab'](['tab_name' => 'tab One'], new ToolCaller('same', 'same')));
+        $this->await(static function () use (&$answers): bool {
+            return 2 === \count($answers);
+        }, what: 'both of its own answered');
+
+        $this->assertSame(['Two' => ['DIFF_REJECTED', 'tab Two'], 'One' => ['DIFF_REJECTED', 'tab One']], $answers, 'as closed');
+        $this->assertFileDoesNotExist("{$root}/src/One.php", 'what it showed put back');
+        $this->await(static fn (): bool => \is_file("{$root}/src/Three.php"), what: 'the other session\'s shown next');
+        $this->assertSame(1, $diffs->rejectFrom(new ToolCaller('other', 'other')));
+    }
+
     /** A session going before its first proposal was shown takes them all: none is shown to be put back. */
     public function testASessionGoingBeforeItsProposalsWereShownShowsNone(): void
     {

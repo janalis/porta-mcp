@@ -159,9 +159,32 @@ final class DiffReview
      */
     public function rejectFrom(ToolCaller $caller): int
     {
-        $own = \array_filter($this->queue, static fn (array $proposal): bool => $proposal['caller']->id === $caller->id);
         // What it kept and has not written, it never will: no longer waited for.
+        // The CLI asks this as each of its turns starts — never between a
+        // keep and its write, which follows the answer at once (measured).
         $this->kept = \array_filter($this->kept, static fn (array $kept): bool => $kept['caller'] !== $caller->id);
+
+        return $this->turnDown(static fn (array $proposal): bool => $proposal['caller']->id === $caller->id);
+    }
+
+    /**
+     * Turn down $caller's proposal under $tab: Esc in the CLI while it asks
+     * closes the tab, and says nothing else — no cancellation comes (measured).
+     * Answered already, it is gone, and this is the close after a verdict.
+     */
+    public function closeTab(string $tab, ToolCaller $caller): void
+    {
+        $this->turnDown(static fn (array $proposal): bool => $proposal['caller']->id === $caller->id && $tab === $proposal['tab']);
+    }
+
+    /**
+     * Turn down the proposals $which picks, waiting or shown; how many.
+     *
+     * @param \Closure(array{caller: ToolCaller, tab: string, ...}): bool $which
+     */
+    private function turnDown(\Closure $which): int
+    {
+        $own = \array_filter($this->queue, $which);
         // All gone before the next is shown: shown between, one of these was
         // shown to be put back at once.
         $this->queue = \array_diff_key($this->queue, $own);
@@ -219,14 +242,15 @@ final class DiffReview
     }
 
     /**
-     * Whether a change kept to $path is not written yet: the file as it was
-     * before, its tab holding the change — anything else and it is over.
+     * Whether a change kept to $path is not written yet: the file's bytes as
+     * they were before, its tab holding the change — anything else and it is
+     * over.
      */
     private function unwritten(string $path): bool
     {
         $real = self::real($path);
         $kept = $this->kept[$real] ?? null;
-        $pending = null !== $kept && self::disk($path) === $kept['was'] && $this->api->openBuffers()->text($path) === $kept['text'];
+        $pending = null !== $kept && Files::tryRead($path) === $kept['was'] && $this->api->openBuffers()->text($path) === $kept['text'];
         if (!$pending) {
             unset($this->kept[$real]);
         }
@@ -406,11 +430,17 @@ final class DiffReview
                 // file only where none is, and this one it never read.
                 \unlink($path);
             }
-            // Waited for until written — unless it changes nothing, and there is no write to wait for.
-            $kept = ['was' => self::disk($path), 'text' => (string) $held, 'caller' => $proposal['caller']->id];
-            $this->kept = [...$this->kept, ...\array_filter([$path => $kept], static fn (array $one): bool => $one['was'] !== $one['text'])];
-            // The CLI writes what it is handed: in the shape it sent, not the buffer's.
-            $proposal['suspension']->resume(new TextBlocks(['FILE_SAVED', DiskText::inShapeOf((string) $held, $proposal['sent'])]));
+            // Handed back in the shape it sent, not the buffer's.
+            $written = DiskText::inShapeOf((string) $held, $proposal['sent']);
+            // Waited for until written — unless what is handed back is the
+            // very bytes there, and no write changes them. The CLI's Write
+            // writes those bytes, and its Edit puts back the file's own line
+            // endings, but an Edit always changes the text (measured): either
+            // way, bytes that differ are a write that will land, under
+            // whatever is shown next if it is not waited for.
+            $kept = ['was' => Files::tryRead($path), 'text' => (string) $held, 'caller' => $proposal['caller']->id];
+            $this->kept = [...$this->kept, ...\array_filter([$path => $kept], static fn (array $one): bool => $one['was'] !== $written)];
+            $proposal['suspension']->resume(new TextBlocks(['FILE_SAVED', $written]));
 
             return;
         }

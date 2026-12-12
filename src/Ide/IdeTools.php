@@ -110,7 +110,11 @@ final readonly class IdeTools
                 'close_tab',
                 description: 'Close a tab this connection opened.',
                 schema: ['type' => 'object', 'properties' => ['tab_name' => ['type' => 'string']]],
-                handler: static fn (array $arguments): string => 'TAB_CLOSED',
+                handler: function (array $arguments, ToolCaller $caller): string {
+                    $this->diffs->closeTab(\is_string($arguments['tab_name'] ?? null) ? $arguments['tab_name'] : '', $caller);
+
+                    return 'TAB_CLOSED';
+                },
                 effect: ToolEffect::Edits,
             ),
             $this->row(
