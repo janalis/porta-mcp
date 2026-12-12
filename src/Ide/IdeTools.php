@@ -115,6 +115,7 @@ final readonly class IdeTools
 
                     return 'TAB_CLOSED';
                 },
+                // What it can unlink is the empty file this IDE made to show a new one: its own, not the user's.
                 effect: ToolEffect::Edits,
             ),
             $this->row(

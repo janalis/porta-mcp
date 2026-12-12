@@ -41,7 +41,8 @@ use Revolt\EventLoop\Suspension;
  * question can be dismissed; {@see review()} asks it again. A session's new
  * proposal under a tab of its own that waits takes its place, which is
  * answered rejected, as the client going and its `closeAllDiffTabs` reject
- * what it proposed.
+ * what it proposed, and its `close_tab` the proposal under that tab — the
+ * one word the CLI says when Esc there drops the question.
  *
  * The proposal is an agent's edit like any other: {@see Presence} keeps the
  * file as it was for local history and shows the agent at the change.
@@ -76,6 +77,12 @@ final class DiffReview
      */
     private array $kept = [];
 
+    /** @var array<int, \Closure(): void> a proposal's question still open, by its suspension: what withdraws it */
+    private array $asking = [];
+
+    /** @var array<int, string> each call whose file is fetched, before its proposal takes its place: its session's tab — gone when that is closed meanwhile */
+    private array $fetching = [];
+
     /** @param \Closure(): bool $sideBySide whether to offer the proposal to a side-by-side view too, read per proposal */
     public function __construct(
         private readonly PluginApi $api,
@@ -98,7 +105,14 @@ final class DiffReview
         // the server: fetched first, or the change is set against nothing —
         // and BEFORE this call takes its place: the fetch is waited for, and a
         // second call for the tab meanwhile must find the first, not race it.
+        $fetching = ++$this->arrivals;
+        $this->fetching[$fetching] = $caller->id."\0".$tab;
         $fetched = $this->api->openBuffers()->here($path);
+        // Its tab closed meanwhile — Esc in the CLI: nobody waits for it.
+        if (!\array_key_exists($fetching, $this->fetching)) {
+            return new TextBlocks(['DIFF_REJECTED', $tab]);
+        }
+        unset($this->fetching[$fetching]);
         // The session's own under this tab is replaced: this one takes its
         // turn — let go first, so what it showed is put back before this one
         // reads what it is set against.
@@ -174,6 +188,7 @@ final class DiffReview
      */
     public function closeTab(string $tab, ToolCaller $caller): void
     {
+        $this->fetching = \array_diff($this->fetching, [$caller->id."\0".$tab]);
         $this->turnDown(static fn (array $proposal): bool => $proposal['caller']->id === $caller->id && $tab === $proposal['tab']);
     }
 
@@ -407,6 +422,10 @@ final class DiffReview
     private function answer(array $proposal, array $shown, Verdict $verdict): void
     {
         $this->api->updateList(self::LIST, []);
+        // Answered whichever way — the question's, or its session's: no longer asked.
+        $asked = \spl_object_id($proposal['suspension']);
+        \array_map(static fn (\Closure $withdraw) => $withdraw(), \array_intersect_key($this->asking, [$asked => true]));
+        unset($this->asking[$asked]);
         $path = $shown['path'];
         $file = \basename($path);
         $buffers = $this->api->openBuffers();
@@ -437,9 +456,15 @@ final class DiffReview
             // writes those bytes, and its Edit puts back the file's own line
             // endings, but an Edit always changes the text (measured): either
             // way, bytes that differ are a write that will land, under
-            // whatever is shown next if it is not waited for.
+            // whatever is shown next if it is not waited for. Nor when the
+            // file is no longer what Claude read — saved here meanwhile: the
+            // CLI refuses to write over it, and no write is coming.
+            $read = $proposal['base'];
             $kept = ['was' => Files::tryRead($path), 'text' => (string) $held, 'caller' => $proposal['caller']->id];
-            $this->kept = [...$this->kept, ...\array_filter([$path => $kept], static fn (array $one): bool => $one['was'] !== $written)];
+            $this->kept = [
+                ...$this->kept,
+                ...\array_filter([$path => $kept], static fn (array $one): bool => $one['was'] !== $written && (null === $one['was'] ? null : DiskText::asHeld($one['was'])) === $read),
+            ];
             $proposal['suspension']->resume(new TextBlocks(['FILE_SAVED', $written]));
 
             return;
@@ -492,7 +517,7 @@ final class DiffReview
     private function ask(int $id): void
     {
         $file = \basename($this->queue[$id]['asked']);
-        $this->api->pick(
+        $this->asking[\spl_object_id($this->queue[$id]['suspension'])] = $this->api->pick(
             $this->api->trans('Claude proposes changes to %file%', ['%file%' => $file]),
             [
                 'accept' => $this->api->trans('Accept — keep and save'),

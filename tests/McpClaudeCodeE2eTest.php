@@ -724,6 +724,21 @@ final class McpClaudeCodeE2eTest extends TestCase
                 $tui->handleInput("\x1b\x19");
                 $this->assertSame(['FILE_SAVED', "<?php\r\n// one\r\n"], $this->verdict($back));
                 $this->assertSame(['DIFF_REJECTED', 'late'], $this->proposeTurnedDown($a, text: "<?php\n// late\n", tab: 'late'), 'that write still to come too');
+                \file_put_contents($a, data: "<?php\r\n// one\r\n");
+                \clearstatcache();
+                $ide->pollFilesystem();
+
+                // Saved here before it was kept: the CLI refuses to write over a
+                // file changed since it read it — no write is coming, none waited for.
+                $saved = $this->propose($tui, $terminal, $a, text: "<?php\n// saved\n", tab: 'saved');
+                $open = $buffers->get($a);
+                $this->assertInstanceOf(Buffer::class, $open);
+                $this->assertTrue(Services::resolve($ide, BufferService::class)->saveBuffer($open));
+                $tui->handleInput("\x1b\x19");
+                $this->assertSame(['FILE_SAVED', "<?php\n// saved\n"], $this->verdict($saved));
+                $after = $this->propose($tui, $terminal, $a, text: "<?php\n// after\n", tab: 'after');
+                $tui->handleInput("\x1b\x15");
+                $this->assertSame(['DIFF_REJECTED', 'after'], $this->verdict($after), 'shown, not turned down');
             },
         ]);
     }

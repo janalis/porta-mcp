@@ -14,6 +14,7 @@ use Porta\Plugin\Api\ToolCaller;
 use Porta\Plugin\Runtime\PluginManager;
 use Porta\Plugin\Runtime\PluginSettings;
 use Porta\Tests\Support\FakeRemoteTransport;
+use Porta\Tests\Support\Probe;
 use Porta\Tests\Support\PumpsLoop;
 use Porta\Tests\Support\StatusReads;
 use Porta\Tests\Support\TempProject;
@@ -36,6 +37,7 @@ final class IdeToolsRemoteTest extends TestCase
     /** Held for the test's length: dropped, a TempProject deletes its tree. */
     private TempProject $server;
     private StatusBarWidget $status;
+    private CodeEditorWidget $editor;
 
     public function testAPlaceholderIsFetchedBeforeItIsOpenedOrDiffedAgainst(): void
     {
@@ -192,6 +194,10 @@ final class IdeToolsRemoteTest extends TestCase
             });
         }
         $this->await(static fn (): bool => \is_file("{$root}/src/One.php"), what: 'the first shown');
+        $this->assertSame('Claude proposes changes to One.php', $this->asked());
+        $overlay = Probe::get(Probe::object($this->editor, 'overlayHost'), 'overlay');
+        $pick = \is_array($overlay) ? $overlay['onPick'] ?? null : null;
+        $this->assertInstanceOf(\Closure::class, $pick);
 
         $this->assertSame('TAB_CLOSED', $tools['close_tab'](['tab_name' => 'tab Two'], new ToolCaller('other', 'other')));
         $this->pump(0.2);
@@ -204,8 +210,33 @@ final class IdeToolsRemoteTest extends TestCase
 
         $this->assertSame(['Two' => ['DIFF_REJECTED', 'tab Two'], 'One' => ['DIFF_REJECTED', 'tab One']], $answers, 'as closed');
         $this->assertFileDoesNotExist("{$root}/src/One.php", 'what it showed put back');
+        $pick('accept'); // a pick come late, for what is answered: nothing
+        $this->assertFileDoesNotExist("{$root}/src/One.php");
         $this->await(static fn (): bool => \is_file("{$root}/src/Three.php"), what: 'the other session\'s shown next');
         $this->assertSame(1, $diffs->rejectFrom(new ToolCaller('other', 'other')));
+        $this->assertNull($this->asked(), 'turned down, no longer asked about');
+    }
+
+    /** Its tab closed while its file is fetched — before it took its place — it is turned down once the fetch is in, never shown. */
+    public function testClosingItsTabWhileItsFileIsFetchedTurnsItDown(): void
+    {
+        [$cache, $transport, $diffs, $tools] = $this->rig();
+        $transport->hold = true;
+        $answer = null;
+        EventLoop::queue(static function () use ($diffs, $cache, &$answer): void {
+            $answer = $diffs->open(['new_file_path' => $cache->path('src/A.php'), 'new_file_contents' => "<?php // mine\n", 'tab_name' => 'A'], new ToolCaller('same', 'same'))->texts;
+        });
+        $this->await(static fn (): bool => [] !== $transport->held, what: 'the fetch to be asked');
+
+        $tools['close_tab'](['tab_name' => 'A'], new ToolCaller('same', 'same'));
+        $transport->release();
+        $this->await(static function () use (&$answer): bool {
+            return null !== $answer;
+        }, what: 'the proposal answered');
+
+        $this->assertSame(['DIFF_REJECTED', 'A'], $answer);
+        $this->assertFalse($diffs->decideOldest(Verdict::Keep), 'never shown');
+        $this->assertNull($this->asked(), 'nor asked');
     }
 
     /** A session going before its first proposal was shown takes them all: none is shown to be put back. */
@@ -313,7 +344,7 @@ final class IdeToolsRemoteTest extends TestCase
         $remote = $transport->filesystem($cache->dir);
         $remote->found(['src/A.php', 'src/B.php', 'src/C.php'], asked: 0);
         $manager = new PluginManager(new EventDispatcher(), new PluginSettings($cache->dir, []));
-        $manager->wireRuntime(TestPluginRuntime::create(new CodeEditorWidget(), $this->status = new StatusBarWidget(), remote: $remote, root: (string) \realpath($cache->dir)));
+        $manager->wireRuntime(TestPluginRuntime::create($this->editor = new CodeEditorWidget(), $this->status = new StatusBarWidget(), remote: $remote, root: (string) \realpath($cache->dir)));
         $api = $manager->api('mcp', $cache->dir, new PluginSettings($cache->dir, []));
         $api->registerListTool(DiffReview::LIST, title: 'Proposed');
         $manager->commit($api);
@@ -322,6 +353,14 @@ final class IdeToolsRemoteTest extends TestCase
         $this->server = $server;
 
         return [$cache, $transport, $diffs, \array_column(new IdeTools($api, new SelectionFeed($api), $cache->dir, $diffs, $presence)->rows(), 'handler', 'id')];
+    }
+
+    /** The title of the list the editor asks with; null when none is open. */
+    private function asked(): ?string
+    {
+        $overlay = Probe::get(Probe::object($this->editor, 'overlayHost'), 'overlay');
+
+        return \is_array($overlay) && \is_string($overlay['title'] ?? null) ? $overlay['title'] : null;
     }
 
     /** What $call did, run in a fiber of its own as a tool's handler is. */
