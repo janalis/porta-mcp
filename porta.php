@@ -201,7 +201,7 @@ return new class('mcp') extends AbstractPlugin implements DisposablePlugin {
                 Ide::VERSION,
                 $connection,
                 onClose: static function (ToolCaller $caller) use ($diffs, $presence): void {
-                    $diffs->leftBy($caller);
+                    $diffs->rejectFrom($caller);
                     $presence->left($caller);
                 },
                 structured: false,
