@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Porta\McpPlugin\Tests\Ide;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Porta\McpPlugin\Ide\DiffReview;
 use Porta\McpPlugin\Ide\IdeTools;
@@ -217,8 +218,12 @@ final class IdeToolsRemoteTest extends TestCase
         $this->assertNull($this->asked(), 'turned down, no longer asked about');
     }
 
-    /** Its tab closed while its file is fetched — before it took its place — it is turned down once the fetch is in, never shown. */
-    public function testClosingItsTabWhileItsFileIsFetchedTurnsItDown(): void
+    /**
+     * Its tab closed, or its session gone, while its file is fetched — before
+     * it took its place — it is turned down once the fetch is in, never shown.
+     */
+    #[DataProvider('meanwhile')]
+    public function testClosingItsTabWhileItsFileIsFetchedTurnsItDown(string $meanwhile): void
     {
         [$cache, $transport, $diffs, $tools] = $this->rig();
         $transport->hold = true;
@@ -228,7 +233,9 @@ final class IdeToolsRemoteTest extends TestCase
         });
         $this->await(static fn (): bool => [] !== $transport->held, what: 'the fetch to be asked');
 
-        $tools['close_tab'](['tab_name' => 'A'], new ToolCaller('same', 'same'));
+        'tab closed' === $meanwhile
+            ? $tools['close_tab'](['tab_name' => 'A'], new ToolCaller('same', 'same'))
+            : $diffs->rejectFrom(new ToolCaller('same', 'same'));
         $transport->release();
         $this->await(static function () use (&$answer): bool {
             return null !== $answer;
@@ -353,6 +360,13 @@ final class IdeToolsRemoteTest extends TestCase
         $this->server = $server;
 
         return [$cache, $transport, $diffs, \array_column(new IdeTools($api, new SelectionFeed($api), $cache->dir, $diffs, $presence)->rows(), 'handler', 'id')];
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function meanwhile(): iterable
+    {
+        yield 'its tab closed' => ['tab closed'];
+        yield 'its session gone' => ['session gone'];
     }
 
     /** The title of the list the editor asks with; null when none is open. */

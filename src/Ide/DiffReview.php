@@ -177,6 +177,8 @@ final class DiffReview
         // The CLI asks this as each of its turns starts — never between a
         // keep and its write, which follows the answer at once (measured).
         $this->kept = \array_filter($this->kept, static fn (array $kept): bool => $kept['caller'] !== $caller->id);
+        // Nor what it asked whose file is still fetched: nobody waits for that either.
+        $this->fetching = \array_filter($this->fetching, static fn (string $tab): bool => !\str_starts_with($tab, $caller->id."\0"));
 
         return $this->turnDown(static fn (array $proposal): bool => $proposal['caller']->id === $caller->id);
     }
@@ -184,7 +186,9 @@ final class DiffReview
     /**
      * Turn down $caller's proposal under $tab: Esc in the CLI while it asks
      * closes the tab, and says nothing else — no cancellation comes (measured).
-     * Answered already, it is gone, and this is the close after a verdict.
+     * Answered already, it is gone, and this is the close after a verdict —
+     * which finds nothing: the CLI names each call's tab anew (measured: a
+     * fresh hex suffix every time), so no later proposal sits under it.
      */
     public function closeTab(string $tab, ToolCaller $caller): void
     {
