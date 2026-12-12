@@ -115,14 +115,14 @@ final class IdeToolsRemoteTest extends TestCase
                 $answers[$as] = $diffs->open(['new_file_path' => $file, 'new_file_contents' => "<?php // {$as}\n", 'tab_name' => $tab], new ToolCaller($caller, $caller))->texts;
             });
         };
-        $propose($unrelated, 'unrelated', 'other', 'unrelated');
+        $propose($unrelated, tab: 'unrelated', caller: 'other', as: 'unrelated');
         $this->await(static fn (): bool => \is_file($unrelated), what: 'the first proposal shown');
-        $propose($path, 'first', 'same', 'first');
-        $propose($path, 'second', 'same', 'second');
-        $propose($path, 'theirs', 'other', 'theirs');
+        $propose($path, tab: 'first', caller: 'same', as: 'first');
+        $propose($path, tab: 'second', caller: 'same', as: 'second');
+        $propose($path, tab: 'theirs', caller: 'other', as: 'theirs');
         $this->pump(0.3);
         $this->assertFileDoesNotExist($path, 'waiting: not shown');
-        $propose($path, 'first', 'same', 'first again');
+        $propose($path, tab: 'first', caller: 'same', as: 'first again');
         $this->await(static function () use (&$answers): bool {
             return \array_key_exists('first', $answers);
         }, what: 'the replaced one answered');
