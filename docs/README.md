@@ -78,7 +78,10 @@ view, Porta asks you to **Accept** or **Reject** in a list instead:
 
 - **Accept** (or `Ctrl+Alt+Y`) keeps the file as it stands, including anything
   you touched up before accepting. Claude Code then writes it to disk, as it
-  does with any IDE, and the tab reads as saved.
+  does with any IDE, and the tab reads as saved. If your touch-ups undo the
+  whole change (the file's own text again, or a new file left empty), Porta
+  answers **Reject**. Claude Code would treat that answer as a rejection
+  anyway, and write nothing.
 - **Reject** (or `Ctrl+Alt+U`) puts the old text back.
 
 Claude asks this only for an edit it would otherwise ask you to approve. An

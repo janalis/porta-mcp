@@ -440,10 +440,12 @@ final class DiffReview
         if (null === $held) {
             $verdict = Verdict::PutBack;
         }
-        // Kept as Claude read it, when it proposed otherwise — edited back
-        // here: the CLI takes that for its change turned down, and writes
-        // nothing (measured, Edit and Write alike). Said so here too.
-        if ($held === $proposal['base'] && $proposal['proposed'] !== $proposal['base']) {
+        // Kept as the text it was proposed against, when Claude proposed
+        // otherwise — edited back here, a new file emptied: the CLI takes
+        // that for its change turned down, and writes nothing (measured, Edit
+        // and Write alike). Said so here too.
+        $before = $proposal['base'] ?? '';
+        if ($held === $before && $proposal['proposed'] !== $before) {
             $verdict = Verdict::PutBack;
         }
         $this->api->notify(

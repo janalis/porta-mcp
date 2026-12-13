@@ -744,9 +744,9 @@ final class McpClaudeCodeE2eTest extends TestCase
     }
 
     /**
-     * Kept as Claude read it, when it proposed otherwise — edited back here —
-     * the CLI denies its own Edit or Write and writes nothing (measured): it
-     * is answered put back, and no write is waited for.
+     * Kept as Claude read it, when it proposed otherwise — edited back here,
+     * a new file emptied — the CLI denies its own Edit or Write and writes
+     * nothing (measured): it is answered put back, and no write is waited for.
      */
     public function testAProposalEditedBackToItsFileIsPutBackNotKept(): void
     {
@@ -769,6 +769,20 @@ final class McpClaudeCodeE2eTest extends TestCase
                 $next = $this->propose($tui, $terminal, $a, text: "<?php\n// next\n", tab: 'next');
                 $tui->handleInput("\x1b\x15");
                 $this->assertSame(['DIFF_REJECTED', 'next'], $this->verdict($next), 'shown, not turned down');
+
+                // A new file emptied: nothing, as before it — the CLI turns that down too (measured).
+                $d = \dirname($a).'/D.php';
+                $new = $this->propose($tui, $terminal, $d, text: "<?php\n// d\n", tab: 'new');
+                $made = Services::resolve($ide, BufferManager::class)->get($d);
+                $this->assertInstanceOf(Buffer::class, $made);
+                $made->document->selectAll();
+                $made->document->deleteSelection();
+                $tui->handleInput("\x1b\x19");
+                $this->assertSame(['DIFF_REJECTED', 'new'], $this->verdict($new));
+                $this->assertFileDoesNotExist($d);
+                $again = $this->propose($tui, $terminal, $d, text: "<?php\n// again\n", tab: 'again');
+                $tui->handleInput("\x1b\x15");
+                $this->assertSame(['DIFF_REJECTED', 'again'], $this->verdict($again), 'shown, not turned down');
             },
         ]);
     }
