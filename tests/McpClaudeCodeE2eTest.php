@@ -744,6 +744,36 @@ final class McpClaudeCodeE2eTest extends TestCase
     }
 
     /**
+     * Kept as Claude read it, when it proposed otherwise — edited back here —
+     * the CLI denies its own Edit or Write and writes nothing (measured): it
+     * is answered put back, and no write is waited for.
+     */
+    public function testAProposalEditedBackToItsFileIsPutBackNotKept(): void
+    {
+        $project = new TempProject(['src/A.php' => "<?php\r\n// one\r\n", '.porta.json' => '{"enabledPlugins":["mcp"]}']);
+        $a = (string) \realpath($project->path('src/A.php'));
+
+        $this->runIde($project, $project->path('src/A.php'), [
+            100 => function (Tui $tui, VirtualTerminal $terminal, Ide $ide) use ($a): void {
+                $this->connectCli($this->config->dir);
+                $two = $this->propose($tui, $terminal, $a, text: "<?php\n// two\n", tab: 'two');
+                $open = Services::resolve($ide, BufferManager::class)->get($a);
+                $this->assertInstanceOf(Buffer::class, $open);
+                $open->document->selectAll();
+                $open->document->insert("<?php\n// one\n");
+                $tui->handleInput("\x1b\x19"); // keep
+                $this->assertSame(['DIFF_REJECTED', 'two'], $this->verdict($two));
+                $this->assertSame("<?php\r\n// one\r\n", \file_get_contents($a), 'the file as it was');
+                $this->assertContains('Put A.php back as it was', Toasts::all($ide));
+
+                $next = $this->propose($tui, $terminal, $a, text: "<?php\n// next\n", tab: 'next');
+                $tui->handleInput("\x1b\x15");
+                $this->assertSame(['DIFF_REJECTED', 'next'], $this->verdict($next), 'shown, not turned down');
+            },
+        ]);
+    }
+
+    /**
      * Proposed as LF with no mark, for a CRLF file that has one: the side-by-side
      * copy is set beside the file on disk, so it takes the file's shape — or
      * every line of the comparison differs, and the one real edit hides.

@@ -440,6 +440,12 @@ final class DiffReview
         if (null === $held) {
             $verdict = Verdict::PutBack;
         }
+        // Kept as Claude read it, when it proposed otherwise — edited back
+        // here: the CLI takes that for its change turned down, and writes
+        // nothing (measured, Edit and Write alike). Said so here too.
+        if ($held === $proposal['base'] && $proposal['proposed'] !== $proposal['base']) {
+            $verdict = Verdict::PutBack;
+        }
         $this->api->notify(
             Verdict::Keep === $verdict ? $this->api->trans('Kept Claude\'s change to %file%', ['%file%' => $file]) : $this->api->trans('Put %file% back as it was', ['%file%' => $file]),
             Verdict::Keep === $verdict ? ToastSeverity::Success : ToastSeverity::Info,
