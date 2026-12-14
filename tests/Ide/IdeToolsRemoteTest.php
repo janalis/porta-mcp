@@ -219,31 +219,42 @@ final class IdeToolsRemoteTest extends TestCase
     }
 
     /**
-     * Its tab closed, or its session gone, while its file is fetched — before
-     * it took its place — it is turned down once the fetch is in, never shown.
+     * Its tab closed, or all its tabs — its session gone, or a turn started —
+     * while its file is fetched — before
+     * it took its place — it is turned down once the fetch is in, never shown,
+     * and counted with what the session had waiting. Another session's fetch
+     * under a tab of the same name — a session whose name starts as this
+     * one's — is not its to take.
      */
     #[DataProvider('meanwhile')]
     public function testClosingItsTabWhileItsFileIsFetchedTurnsItDown(string $meanwhile): void
     {
         [$cache, $transport, $diffs, $tools] = $this->rig();
         $transport->hold = true;
-        $answer = null;
-        EventLoop::queue(static function () use ($diffs, $cache, &$answer): void {
-            $answer = $diffs->open(['new_file_path' => $cache->path('src/A.php'), 'new_file_contents' => "<?php // mine\n", 'tab_name' => 'A'], new ToolCaller('same', 'same'))->texts;
-        });
-        $this->await(static fn (): bool => [] !== $transport->held, what: 'the fetch to be asked');
+        $answers = [];
+        foreach (['same' => 'A', 'same2' => 'B'] as $caller => $file) {
+            EventLoop::queue(static function () use ($diffs, $cache, $caller, $file, &$answers): void {
+                $answers[$caller] = $diffs->open(
+                    ['new_file_path' => $cache->path("src/{$file}.php"), 'new_file_contents' => "<?php // {$caller}\n", 'tab_name' => 'A'],
+                    new ToolCaller($caller, $caller),
+                )->texts;
+            });
+        }
+        $this->await(static fn (): bool => 2 === \count($transport->held), what: 'both fetches to be asked');
 
-        'tab closed' === $meanwhile
+        $closed = 'tab closed' === $meanwhile
             ? $tools['close_tab'](['tab_name' => 'A'], new ToolCaller('same', 'same'))
-            : $diffs->rejectFrom(new ToolCaller('same', 'same'));
+            : $tools['closeAllDiffTabs']([], new ToolCaller('same', 'same'));
         $transport->release();
-        $this->await(static function () use (&$answer): bool {
-            return null !== $answer;
-        }, what: 'the proposal answered');
+        $this->await(static function () use (&$answers): bool {
+            return [] !== $answers;
+        }, what: 'its proposal answered');
+        $this->await(fn (): bool => null !== $this->asked(), what: 'the other session\'s shown');
 
-        $this->assertSame(['DIFF_REJECTED', 'A'], $answer);
-        $this->assertFalse($diffs->decideOldest(Verdict::Keep), 'never shown');
-        $this->assertNull($this->asked(), 'nor asked');
+        $this->assertSame('tab closed' === $meanwhile ? 'TAB_CLOSED' : 'CLOSED_1_DIFF_TABS', $closed);
+        $this->assertSame(['same' => ['DIFF_REJECTED', 'A']], $answers);
+        $this->assertSame('Claude proposes changes to B.php', $this->asked(), 'the other session\'s, still waited for');
+        $this->assertSame(1, $diffs->rejectFrom(new ToolCaller('same2', 'same2')));
     }
 
     /** A session going before its first proposal was shown takes them all: none is shown to be put back. */
@@ -366,7 +377,7 @@ final class IdeToolsRemoteTest extends TestCase
     public static function meanwhile(): iterable
     {
         yield 'its tab closed' => ['tab closed'];
-        yield 'its session gone' => ['session gone'];
+        yield 'all its tabs closed, as when its session goes' => ['all closed'];
     }
 
     /** The title of the list the editor asks with; null when none is open. */

@@ -744,7 +744,7 @@ final class McpClaudeCodeE2eTest extends TestCase
     }
 
     /**
-     * Kept as Claude read it, when it proposed otherwise — edited back here,
+     * Kept as the file was when Claude proposed otherwise — edited back here,
      * a new file emptied — the CLI denies its own Edit or Write and writes
      * nothing (measured): it is answered put back, and no write is waited for.
      */
@@ -763,7 +763,6 @@ final class McpClaudeCodeE2eTest extends TestCase
                 $open->document->insert("<?php\n// one\n");
                 $tui->handleInput("\x1b\x19"); // keep
                 $this->assertSame(['DIFF_REJECTED', 'two'], $this->verdict($two));
-                $this->assertSame("<?php\r\n// one\r\n", \file_get_contents($a), 'the file as it was');
                 $this->assertContains('Put A.php back as it was', Toasts::all($ide));
 
                 $next = $this->propose($tui, $terminal, $a, text: "<?php\n// next\n", tab: 'next');

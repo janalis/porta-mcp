@@ -177,10 +177,12 @@ final class DiffReview
         // The CLI asks this as each of its turns starts — never between a
         // keep and its write, which follows the answer at once (measured).
         $this->kept = \array_filter($this->kept, static fn (array $kept): bool => $kept['caller'] !== $caller->id);
-        // Nor what it asked whose file is still fetched: nobody waits for that either.
+        // Nor what it asked whose file is still fetched: nobody waits for that
+        // either — turned down when the fetch is in, and counted now.
+        $fetching = \count($this->fetching);
         $this->fetching = \array_filter($this->fetching, static fn (string $tab): bool => !\str_starts_with($tab, $caller->id."\0"));
 
-        return $this->turnDown(static fn (array $proposal): bool => $proposal['caller']->id === $caller->id);
+        return $fetching - \count($this->fetching) + $this->turnDown(static fn (array $proposal): bool => $proposal['caller']->id === $caller->id);
     }
 
     /**
@@ -443,7 +445,11 @@ final class DiffReview
         // Kept as the text it was proposed against, when Claude proposed
         // otherwise — edited back here, a new file emptied: the CLI takes
         // that for its change turned down, and writes nothing (measured, Edit
-        // and Write alike). Said so here too.
+        // and Write alike). Said so here too. That text is the file when the
+        // CLI asked, which is what Claude proposed against even when it read
+        // an older one: the CLI sets an Edit against the file as it is then,
+        // and refuses a Write to a file changed since it was read before ever
+        // asking (both measured).
         $before = $proposal['base'] ?? '';
         if ($held === $before && $proposal['proposed'] !== $before) {
             $verdict = Verdict::PutBack;
